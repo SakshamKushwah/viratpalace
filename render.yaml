@@ -2,7 +2,7 @@ services:
   - type: web
     name: virat-palace-api
     runtime: node
-    plan: starter
+    plan: free
     region: singapore
     rootDir: server
     buildCommand: npm ci

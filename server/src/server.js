@@ -7,17 +7,39 @@ import {
   startExpireHoldsJob,
   stopExpireHoldsJob,
 } from './jobs/expireHoldsJob.js';
+import { expireStaleBookingHolds } from './services/bookingService.js';
 
 let server;
 
 async function startServer() {
   try {
-    await connectDB();
+    const dbConnected = await connectDB();
+
+    if (dbConnected) {
+      try {
+        const sweepResult = await expireStaleBookingHolds();
+        if (
+          sweepResult.expiredBookingsCount > 0 ||
+          sweepResult.releasedDatesCount > 0
+        ) {
+          logger.info(
+            sweepResult,
+            'Startup sweep released expired temporary booking holds'
+          );
+        }
+      } catch (sweepError) {
+        logger.warn(
+          { errorName: sweepError?.name, message: sweepError?.message },
+          'Startup hold-expiry sweep skipped cleanly'
+        );
+      }
+    }
+
     startExpireHoldsJob();
 
-    server = app.listen(env.PORT, () => {
+    server = app.listen(env.PORT, '0.0.0.0', () => {
       logger.info(
-        `Virat Palace API listening on port ${env.PORT} (${env.NODE_ENV})`
+        `Virat Palace API listening on 0.0.0.0:${env.PORT} (${env.NODE_ENV})`
       );
     });
   } catch (error) {

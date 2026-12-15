@@ -12,7 +12,8 @@ import webhookRoutes from './routes/webhookRoutes.js';
 
 const app = express();
 
-app.set('trust proxy', 1);
+// Trust two proxy hops (Vercel Edge proxy -> Render reverse proxy) for accurate client IP rate limiting
+app.set('trust proxy', 2);
 
 app.use(
   helmet({

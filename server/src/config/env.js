@@ -182,8 +182,8 @@ if (allowedOrigins.length === 0) {
 }
 
 const rawEnvExport = {
-  PORT: data.SERVER_PORT || data.PORT || 5000,
-  SERVER_PORT: data.SERVER_PORT || data.PORT || 5000,
+  PORT: data.PORT || data.SERVER_PORT || 5000,
+  SERVER_PORT: data.PORT || data.SERVER_PORT || 5000,
   NODE_ENV: data.NODE_ENV,
   LOG_LEVEL: data.NODE_ENV === 'test' ? 'silent' : data.LOG_LEVEL,
   CLIENT_URL: allowedOrigins[0],
