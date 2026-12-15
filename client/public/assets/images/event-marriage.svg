@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-labelledby="title-marriage">
+  <title id="title-marriage">Marriage and Wedding Celebrations at Virat Palace</title>
+  <defs>
+    <linearGradient id="bg-marr" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#17243A"/>
+      <stop offset="100%" stop-color="#243147"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg-marr)"/>
+  <rect x="28" y="28" width="744" height="544" rx="16" fill="none" stroke="#C6A15B" stroke-width="2" opacity="0.7"/>
+  <!-- Royal Mandap Dome & Pillars -->
+  <path d="M230 220 C275 130 350 95 400 72 C450 95 525 130 570 220 Z" fill="#C6A15B" opacity="0.22" stroke="#C6A15B" stroke-width="2"/>
+  <rect x="245" y="220" width="22" height="225" fill="#F6F1E8" opacity="0.9"/>
+  <rect x="533" y="220" width="22" height="225" fill="#F6F1E8" opacity="0.9"/>
+  <path d="M267 245 Q400 310 533 245" fill="none" stroke="#C6A15B" stroke-width="3"/>
+  <path d="M267 265 Q400 330 533 265" fill="none" stroke="#FFEFD7" stroke-width="1.5" stroke-dasharray="6 6"/>
+  <!-- Mandap Platform & Sacred Fire Motif -->
+  <rect x="215" y="445" width="370" height="22" rx="4" fill="#C6A15B"/>
+  <circle cx="400" cy="390" r="32" fill="#FFEFD7" opacity="0.16" stroke="#C6A15B" stroke-width="2"/>
+  <path d="M400 368 C414 385 416 402 400 412 C384 402 386 385 400 368 Z" fill="#C6A15B"/>
+  <text x="400" y="512" text-anchor="middle" fill="#FFFFFF" font-family="Georgia, serif" font-size="24" letter-spacing="2">MARRIAGE &amp; WEDDING</text>
+  <text x="400" y="544" text-anchor="middle" fill="#C6A15B" font-family="sans-serif" font-size="13" font-weight="700" letter-spacing="2">VIRAT PALACE • SHIKOHABAD</text>
+</svg>

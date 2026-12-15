@@ -1,0 +1,18 @@
+{
+  "name": "virat-palace",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Virat Palace — Marriage Home & Event Venue Showcase and Booking Management Platform",
+  "scripts": {
+    "dev:client": "npm --prefix client run dev",
+    "dev:server": "npm --prefix server run dev",
+    "build:client": "npm --prefix client run build",
+    "preview:client": "npm --prefix client run preview",
+    "start:server": "npm --prefix server start",
+    "seed:server": "npm --prefix server run seed",
+    "test:client": "npm --prefix client test",
+    "test:server": "npm --prefix server test",
+    "install:client": "npm --prefix client install",
+    "install:server": "npm --prefix server install"
+  }
+}

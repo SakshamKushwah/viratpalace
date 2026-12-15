@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" role="img" aria-labelledby="title-gala">
+  <title id="title-gala">Anniversaries and Gala Banquets at Virat Palace</title>
+  <defs>
+    <linearGradient id="bg-gala" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FAF7F2"/>
+      <stop offset="100%" stop-color="#F6F1E8"/>
+    </linearGradient>
+  </defs>
+  <rect width="800" height="600" fill="url(#bg-gala)"/>
+  <rect x="28" y="28" width="744" height="544" rx="16" fill="none" stroke="#C6A15B" stroke-width="2" opacity="0.8"/>
+  <!-- Chandelier & Gala Arches -->
+  <line x1="400" y1="55" x2="400" y2="145" stroke="#17243A" stroke-width="2"/>
+  <path d="M315 155 Q400 205 485 155" fill="none" stroke="#C6A15B" stroke-width="3"/>
+  <circle cx="340" cy="168" r="7" fill="#C6A15B"/>
+  <circle cx="400" cy="182" r="9" fill="#C6A15B"/>
+  <circle cx="460" cy="168" r="7" fill="#C6A15B"/>
+  <!-- Gala Banquet Table Silhouette -->
+  <ellipse cx="400" cy="360" rx="170" ry="38" fill="#17243A"/>
+  <path d="M235 365 L255 445 H545 L565 365 Z" fill="#243147"/>
+  <rect x="386" y="305" width="28" height="45" rx="6" fill="#C6A15B"/>
+  <circle cx="400" cy="295" r="18" fill="#FFEFD7" stroke="#C6A15B" stroke-width="2"/>
+  <text x="400" y="498" text-anchor="middle" fill="#17243A" font-family="Georgia, serif" font-size="24" letter-spacing="2">ANNIVERSARIES &amp; GALAS</text>
+  <text x="400" y="534" text-anchor="middle" fill="#775A1A" font-family="sans-serif" font-size="13" font-weight="700" letter-spacing="2">VIRAT PALACE • SHIKOHABAD</text>
+</svg>

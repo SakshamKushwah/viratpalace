@@ -1,0 +1,138 @@
+@import "tailwindcss";
+
+/*
+ * Virat Palace — Royal Hospitality Design System Tokens
+ * Source of truth: design-preference/virat_palace_design_system.md
+ */
+@theme {
+  /* Core Brand Colors */
+  --color-royal-navy: #17243A;
+  --color-champagne-gold: #C6A15B;
+  --color-ivory: #F6F1E8;
+  --color-pure-white: #FFFFFF;
+  --color-gold-text: #775A1A;
+
+  /* Calendar Semantic Status Colors */
+  --color-status-available: #15803D;
+  --color-status-booked: #B91C1C;
+  --color-status-reserved: #B45309;
+  --color-status-blocked: #64748B;
+
+  /* Light Surface & Ink Tokens */
+  --color-light-primary: #17243A;
+  --color-light-on-primary: #FFFFFF;
+  --color-light-primary-container: #243147;
+  --color-light-on-primary-container: #FFFFFF;
+  --color-light-secondary: #C6A15B;
+  --color-light-on-secondary: #17243A;
+  --color-light-secondary-container: #FFEFD7;
+  --color-light-on-secondary-container: #412D00;
+  --color-light-surface: #F6F1E8;
+  --color-light-surface-container-low: #FAF7F2;
+  --color-light-surface-container: #FFFFFF;
+  --color-light-surface-container-high: #E7E2D9;
+  --color-light-on-surface: #17243A;
+  --color-light-on-surface-variant: #494740;
+  --color-light-outline: #7A7770;
+  --color-light-outline-variant: #CAC6BE;
+  --color-light-error: #BA1A1A;
+  --color-light-on-error: #FFFFFF;
+
+  /* Typography Families */
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-headline: "Cormorant Garamond", Georgia, serif;
+  --font-title: "Cormorant Garamond", Georgia, serif;
+  --font-body: "Lato", system-ui, -apple-system, sans-serif;
+  --font-label: "Lato", system-ui, -apple-system, sans-serif;
+  --font-mono: "Spline Sans Mono", ui-monospace, monospace;
+
+  /* Typography Scale */
+  --text-display-lg: 3.5rem;
+  --text-display-lg--line-height: 4rem;
+  --text-display-lg--letter-spacing: -0.5px;
+  --text-display-lg--font-weight: 600;
+
+  --text-display-lg-mobile: 2rem;
+  --text-display-lg-mobile--line-height: 2.375rem;
+  --text-display-lg-mobile--letter-spacing: -0.25px;
+  --text-display-lg-mobile--font-weight: 600;
+
+  --text-headline-lg: 2.5rem;
+  --text-headline-lg--line-height: 3rem;
+  --text-headline-lg--letter-spacing: -0.25px;
+  --text-headline-lg--font-weight: 600;
+
+  --text-headline-lg-mobile: 1.75rem;
+  --text-headline-lg-mobile--line-height: 2.125rem;
+  --text-headline-lg-mobile--font-weight: 600;
+
+  --text-headline-md: 1.875rem;
+  --text-headline-md--line-height: 2.375rem;
+  --text-headline-md--font-weight: 600;
+
+  --text-title-lg: 1.5rem;
+  --text-title-lg--line-height: 2rem;
+  --text-title-lg--font-weight: 600;
+
+  --text-title-md: 1.125rem;
+  --text-title-md--line-height: 1.625rem;
+  --text-title-md--font-weight: 700;
+
+  --text-body-lg: 1.0625rem;
+  --text-body-lg--line-height: 1.75rem;
+  --text-body-lg--font-weight: 400;
+
+  --text-body-md: 0.9375rem;
+  --text-body-md--line-height: 1.5rem;
+  --text-body-md--font-weight: 400;
+
+  --text-label-lg: 0.875rem;
+  --text-label-lg--line-height: 1.25rem;
+  --text-label-lg--letter-spacing: 0.4px;
+  --text-label-lg--font-weight: 700;
+
+  --text-label-sm: 0.75rem;
+  --text-label-sm--line-height: 1rem;
+  --text-label-sm--letter-spacing: 0.6px;
+  --text-label-sm--font-weight: 700;
+
+  --text-mono-md: 0.8125rem;
+  --text-mono-md--line-height: 1.25rem;
+  --text-mono-md--font-weight: 500;
+
+  /* Shapes */
+  --radius-sm: 6px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-full: 9999px;
+
+  /* Ambient Elevation */
+  --shadow-ambient: 0 8px 30px rgba(23, 36, 58, 0.06);
+
+  /* Motion */
+  --ease-state-change: ease-out;
+  --ease-surface-enter: cubic-bezier(0.2, 0, 0, 1);
+  --ease-surface-exit: cubic-bezier(0.3, 0, 1, 1);
+}
+
+@layer base {
+  html {
+    background-color: var(--color-ivory);
+    color: var(--color-royal-navy);
+    font-family: var(--font-body);
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
