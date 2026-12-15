@@ -14,7 +14,7 @@ import { PRICING_DIMENSIONS } from '../../config/publicCatalog';
 import { useVenueData } from '../../context/VenueDataContext';
 import { calculatePublicEventPricing } from '../../services/publicService';
 import { formatPaiseToInr } from '../../utils/formatCurrency';
-import { getTodayIsoLocal } from '../../utils/formatDate';
+import { getInclusiveDays, getTodayIsoLocal } from '../../utils/formatDate';
 import PageHero from '../../components/common/PageHero';
 import SectionHeading from '../../components/common/SectionHeading';
 import FeatureCard from '../../components/common/FeatureCard';
@@ -65,17 +65,14 @@ export default function EventsPricingPage() {
     if (!startDate) return { valid: true, days: null, message: 'Select dates to preview duration' };
     if (!endDate) return { valid: true, days: 1, message: '1 Day (single-day celebration)' };
 
-    const start = new Date(`${startDate}T00:00:00`);
-    const end = new Date(`${endDate}T00:00:00`);
-    const diffMs = end.getTime() - start.getTime();
-    if (diffMs < 0) {
+    const totalDays = getInclusiveDays(startDate, endDate);
+    if (!totalDays) {
       return {
         valid: false,
         days: null,
         message: 'End date must be on or after the start date.',
       };
     }
-    const totalDays = Math.floor(diffMs / (1000 * 60 * 60 * 24)) + 1;
     return {
       valid: true,
       days: totalDays,

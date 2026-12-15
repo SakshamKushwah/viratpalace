@@ -39,6 +39,23 @@ function emptyToNull(val) {
   return trimmed ? trimmed : null;
 }
 
+function validateOptionalHttpUrl(val, label) {
+  const trimmed = (val ?? '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      !parsed.hostname
+    ) {
+      return `${label} must be a valid http:// or https:// URL.`;
+    }
+    return '';
+  } catch {
+    return `${label} must be a valid http:// or https:// URL.`;
+  }
+}
+
 export default function WebsiteSettingsAdminPage() {
   useDocumentMeta({ title: 'Website Settings' });
   const { refreshVenueData } = useVenueData();
@@ -86,8 +103,9 @@ export default function WebsiteSettingsAdminPage() {
     isAdvanceConfigured: false,
     taxPercentage: '0',
     bookingHoldMinutes: '15',
+    minBookingNoticeDays: '10',
     maxBookingAdvanceMonths: '18',
-    maxDaysPerBooking: '7',
+    maxDaysPerBooking: '10',
     privacyPolicyContent: '',
     termsContent: '',
     cancellationContent: '',
@@ -142,10 +160,11 @@ export default function WebsiteSettingsAdminPage() {
       isAdvanceConfigured: Boolean(s.bookingConfig?.isAdvanceConfigured),
       taxPercentage: String(s.bookingConfig?.taxPercentage ?? 0),
       bookingHoldMinutes: String(s.bookingConfig?.bookingHoldMinutes ?? 15),
+      minBookingNoticeDays: String(s.bookingConfig?.minBookingNoticeDays ?? 10),
       maxBookingAdvanceMonths: String(
         s.bookingConfig?.maxBookingAdvanceMonths ?? 18
       ),
-      maxDaysPerBooking: String(s.bookingConfig?.maxDaysPerBooking ?? 7),
+      maxDaysPerBooking: String(s.bookingConfig?.maxDaysPerBooking ?? 10),
       privacyPolicyContent: s.legalPolicies?.privacyPolicy?.content || '',
       termsContent: s.legalPolicies?.termsAndConditions?.content || '',
       cancellationContent: s.legalPolicies?.cancellationPolicy?.content || '',
@@ -183,10 +202,44 @@ export default function WebsiteSettingsAdminPage() {
       return;
     }
 
-    const slots = form.meetingTimeSlotsText
-      .split(/\r?\n|,/)
-      .map((item) => item.trim())
-      .filter(Boolean);
+    const slots = [
+      ...new Set(
+        form.meetingTimeSlotsText
+          .split(/\r?\n|,/)
+          .map((item) => item.trim())
+          .filter(Boolean)
+      ),
+    ];
+
+    const emailTrimmed = form.email.trim();
+    if (emailTrimmed && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailTrimmed)) {
+      setError('Please enter a valid Public Enquiry Email address.');
+      return;
+    }
+
+    const urlChecks = [
+      validateOptionalHttpUrl(form.instagram, 'Instagram URL'),
+      validateOptionalHttpUrl(form.facebook, 'Facebook URL'),
+      validateOptionalHttpUrl(form.youtube, 'YouTube URL'),
+      validateOptionalHttpUrl(
+        form.googleMapsLink,
+        'Google Maps Direct Directions Link'
+      ),
+      validateOptionalHttpUrl(
+        form.googleMapsEmbedUrl,
+        'Google Maps Embed Iframe URL'
+      ),
+    ];
+    const firstUrlErr = urlChecks.find(Boolean);
+    if (firstUrlErr) {
+      setError(firstUrlErr);
+      return;
+    }
+
+    const parsedNoticeDays = parseInt(form.minBookingNoticeDays, 10);
+    const safeMinNoticeDays = Number.isNaN(parsedNoticeDays)
+      ? 10
+      : Math.min(365, Math.max(0, parsedNoticeDays));
 
     let advancePercentage = null;
     let advanceFixedAmountPaise = null;
@@ -282,13 +335,14 @@ export default function WebsiteSettingsAdminPage() {
           60,
           Math.max(5, parseInt(form.bookingHoldMinutes, 10) || 15)
         ),
+        minBookingNoticeDays: safeMinNoticeDays,
         maxBookingAdvanceMonths: Math.min(
           36,
           Math.max(1, parseInt(form.maxBookingAdvanceMonths, 10) || 18)
         ),
         maxDaysPerBooking: Math.min(
           30,
-          Math.max(1, parseInt(form.maxDaysPerBooking, 10) || 7)
+          Math.max(1, parseInt(form.maxDaysPerBooking, 10) || 10)
         ),
       },
       legalPolicies: {
@@ -303,7 +357,7 @@ export default function WebsiteSettingsAdminPage() {
       const updated = await updateAdminSettings(payload);
       hydrateForm(updated);
       if (typeof refreshVenueData === 'function') {
-        refreshVenueData();
+        await refreshVenueData();
       }
       setFeedback('Website and venue configuration saved successfully.');
     } catch (err) {
@@ -322,7 +376,7 @@ export default function WebsiteSettingsAdminPage() {
   }
 
   return (
-    <form onSubmit={handleSave} className="space-y-6">
+    <form onSubmit={handleSave} noValidate className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="font-label text-label-md uppercase tracking-[0.18em] text-gold-text mb-1">
@@ -1141,7 +1195,7 @@ export default function WebsiteSettingsAdminPage() {
             </span>
           </label>
 
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
             <div>
               <label
                 htmlFor="set-hold-min"
@@ -1157,6 +1211,26 @@ export default function WebsiteSettingsAdminPage() {
                 value={form.bookingHoldMinutes}
                 onChange={(e) =>
                   updateField('bookingHoldMinutes', e.target.value)
+                }
+                className="w-full h-11 px-3.5 rounded-md bg-light-surface-container-low border border-light-outline-variant font-body text-body-md text-light-on-surface focus:outline-none focus:border-royal-navy"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="set-min-notice"
+                className="block font-label text-label-md text-light-on-surface mb-1.5"
+              >
+                Min Online Notice (Days: 0–365)
+              </label>
+              <input
+                id="set-min-notice"
+                type="number"
+                min="0"
+                max="365"
+                value={form.minBookingNoticeDays}
+                onChange={(e) =>
+                  updateField('minBookingNoticeDays', e.target.value)
                 }
                 className="w-full h-11 px-3.5 rounded-md bg-light-surface-container-low border border-light-outline-variant font-body text-body-md text-light-on-surface focus:outline-none focus:border-royal-navy"
               />

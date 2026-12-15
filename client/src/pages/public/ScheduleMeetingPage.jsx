@@ -16,7 +16,11 @@ import {
 import useDocumentMeta from '../../hooks/useDocumentMeta';
 import { useVenueData } from '../../context/VenueDataContext';
 import { CONFIG_PENDING, VENUE_IDENTITY } from '../../config/venueInfo';
-import { formatDisplayDate, getTodayIsoLocal } from '../../utils/formatDate';
+import {
+  formatDisplayDate,
+  getMaxAdvanceIsoDate,
+  getTodayIsoLocal,
+} from '../../utils/formatDate';
 import {
   createPublicMeetingRequest,
   fetchAvailableMeetingSlots,
@@ -66,6 +70,11 @@ export default function ScheduleMeetingPage() {
   });
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
+  const maxAdvanceMonths = venue?.bookingConfig?.maxBookingAdvanceMonths ?? 18;
+  const maxAdvanceDate = useMemo(
+    () => getMaxAdvanceIsoDate(maxAdvanceMonths),
+    [maxAdvanceMonths]
+  );
 
   const [formValues, setFormValues] = useState({
     purpose: MEETING_PURPOSES[0],
@@ -164,6 +173,7 @@ export default function ScheduleMeetingPage() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
+    if (submitting) return;
     setSubmitError('');
 
     const parsed = publicMeetingCreateSchema.safeParse(formValues);
@@ -175,6 +185,13 @@ export default function ScheduleMeetingPage() {
     if (formValues.preferredDate < todayIso) {
       setFieldErrors({
         preferredDate: 'Preferred visit date cannot be in the past.',
+      });
+      return;
+    }
+
+    if (formValues.preferredDate > maxAdvanceDate) {
+      setFieldErrors({
+        preferredDate: `Venue consultations can be scheduled up to ${maxAdvanceMonths} months in advance (until ${formatDisplayDate(maxAdvanceDate)}).`,
       });
       return;
     }
@@ -460,6 +477,7 @@ export default function ScheduleMeetingPage() {
                     id="meeting-date"
                     type="date"
                     min={todayIso}
+                    max={maxAdvanceDate}
                     value={formValues.preferredDate}
                     aria-invalid={Boolean(fieldErrors.preferredDate)}
                     onChange={(e) =>

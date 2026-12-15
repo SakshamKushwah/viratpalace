@@ -88,6 +88,7 @@ const settingSchema = new mongoose.Schema(
       isAdvanceConfigured: { type: Boolean, default: false },
       taxPercentage: { type: Number, default: 0, min: 0, max: 100 },
       bookingHoldMinutes: { type: Number, default: 15, min: 5, max: 60 },
+      minBookingNoticeDays: { type: Number, default: 10, min: 0, max: 365 },
       maxBookingAdvanceMonths: { type: Number, default: 18, min: 1, max: 36 },
       maxDaysPerBooking: { type: Number, default: 10, min: 1, max: 30 },
     },

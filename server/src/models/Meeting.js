@@ -98,6 +98,11 @@ const meetingSchema = new mongoose.Schema(
       default: null,
       maxlength: 500,
     },
+    activeSlotLockKey: {
+      type: String,
+      default: null,
+      select: false,
+    },
     notificationsSent: {
       type: [String],
       default: [],
@@ -109,6 +114,7 @@ const meetingSchema = new mongoose.Schema(
     collection: 'meetings',
     toJSON: {
       transform(_doc, ret) {
+        delete ret.activeSlotLockKey;
         delete ret.notificationsSent;
         delete ret.__v;
         return ret;
@@ -117,10 +123,26 @@ const meetingSchema = new mongoose.Schema(
   }
 );
 
-// Prevent overlapping approved appointments on the same date & time slot
+export function buildMeetingSlotLockKey(date, slot) {
+  const cleanDate = String(date || '').trim();
+  const cleanSlot = String(slot || '').trim();
+  if (!cleanDate || !cleanSlot) return null;
+  return `${cleanDate}|${cleanSlot}`;
+}
+
+// Prevent overlapping approved appointments on the same date & time slot (legacy partial index preserved)
 meetingSchema.index(
   { scheduledDate: 1, scheduledTimeSlot: 1 },
   { unique: true, partialFilterExpression: { status: 'approved' } }
+);
+// Atomic slot exclusivity across pending, approved, and rescheduled meetings
+meetingSchema.index(
+  { activeSlotLockKey: 1 },
+  {
+    unique: true,
+    name: 'uniq_meeting_active_slot_lock',
+    partialFilterExpression: { activeSlotLockKey: { $type: 'string' } },
+  }
 );
 meetingSchema.index({ status: 1, preferredDate: 1 });
 

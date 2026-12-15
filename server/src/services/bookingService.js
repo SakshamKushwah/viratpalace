@@ -10,6 +10,7 @@ import { AppError } from '../middleware/errorMiddleware.js';
 import { calculateEventPricing } from './pricingService.js';
 import { recordAudit } from './auditService.js';
 import {
+  scheduleNotificationTask,
   sendBookingCancelledNotification,
   sendBookingConfirmedNotifications,
   sendBookingHoldNotifications,
@@ -18,6 +19,7 @@ import {
   enumerateIsoDateRange,
   formatIstDateTime,
   getMaxAdvanceIstDate,
+  getMinBookingIstDate,
   getTodayIstDate,
   normalizeIndianMobile,
 } from '../utils/dateAndMoneyUtils.js';
@@ -277,15 +279,42 @@ export async function createCustomerBookingHold({ payload, req }) {
   }
 
   const settings = await Setting.findOne({ key: 'main' }).lean();
+  const minBookingNoticeDays = settings?.bookingConfig?.minBookingNoticeDays ?? 10;
+  const minOnlineBookingDate = getMinBookingIstDate(minBookingNoticeDays);
   const maxAdvanceMonths =
     settings?.bookingConfig?.maxBookingAdvanceMonths ?? 18;
   const maxAdvanceDate = getMaxAdvanceIstDate(maxAdvanceMonths);
+  const maxDaysPerBooking = settings?.bookingConfig?.maxDaysPerBooking ?? 10;
 
-  if (payload.endDate > maxAdvanceDate) {
+  if (payload.startDate < minOnlineBookingDate || payload.endDate < minOnlineBookingDate) {
+    throw new AppError(
+      `Online bookings require at least ${minBookingNoticeDays} days advance notice. Earliest bookable online date is ${minOnlineBookingDate}.`,
+      400,
+      'MIN_BOOKING_NOTICE_NOT_MET'
+    );
+  }
+
+  if (payload.startDate > maxAdvanceDate || payload.endDate > maxAdvanceDate) {
     throw new AppError(
       `Online bookings are currently open up to ${maxAdvanceMonths} months in advance (until ${maxAdvanceDate}).`,
       400,
       'ADVANCE_WINDOW_EXCEEDED'
+    );
+  }
+
+  const requestedDates = enumerateIsoDateRange(payload.startDate, payload.endDate);
+  if (requestedDates.length === 0) {
+    throw new AppError(
+      'Selected celebration date range is invalid.',
+      400,
+      'INVALID_DATE_RANGE'
+    );
+  }
+  if (requestedDates.length > maxDaysPerBooking) {
+    throw new AppError(
+      `Online bookings support up to ${maxDaysPerBooking} consecutive days per request.`,
+      400,
+      'MAX_DAYS_EXCEEDED'
     );
   }
 
@@ -374,7 +403,7 @@ export async function createCustomerBookingHold({ payload, req }) {
     isOnlinePaymentEnabled: Boolean(getPublicRazorpayKeyId()),
   });
 
-  await sendBookingHoldNotifications(serialized);
+  await scheduleNotificationTask(() => sendBookingHoldNotifications(serialized));
 
   return serialized;
 }
@@ -389,6 +418,26 @@ export async function getPublicBookingStatusByCode(bookingCode) {
   const booking = await Booking.findOne({ bookingCode: normalizedCode }).lean();
   if (!booking) {
     throw new AppError('Booking reference not found.', 404, 'BOOKING_NOT_FOUND');
+  }
+
+  if (
+    ['pending_hold', 'payment_failed'].includes(booking.status) &&
+    booking.holdExpiresAt &&
+    new Date(booking.holdExpiresAt) <= new Date()
+  ) {
+    await Booking.updateOne(
+      { _id: booking._id, status: { $in: ['pending_hold', 'payment_failed'] } },
+      { $set: { status: 'expired' } }
+    );
+    await Availability.deleteMany({
+      bookingId: booking._id,
+      status: 'temporary_hold',
+    });
+    await Payment.updateMany(
+      { bookingId: booking._id, status: 'created' },
+      { $set: { status: 'expired', failureReason: 'Temporary booking hold expired.' } }
+    );
+    booking.status = 'expired';
   }
 
   const settings = await Setting.findOne({ key: 'main' }).lean();
@@ -409,6 +458,8 @@ export async function getPublicBookingStatusByCode(bookingCode) {
     holdExpiresAtIst: booking.holdExpiresAt
       ? formatIstDateTime(booking.holdExpiresAt)
       : null,
+    confirmedAtIst: booking.confirmedAt ? formatIstDateTime(booking.confirmedAt) : null,
+    cancelledAtIst: booking.cancelledAt ? formatIstDateTime(booking.cancelledAt) : null,
     createdAtIst: booking.createdAt ? formatIstDateTime(booking.createdAt) : null,
     isAdvanceConfigured,
     isOnlinePaymentEnabled: Boolean(getPublicRazorpayKeyId()),
@@ -748,9 +799,13 @@ export async function updateOwnerBookingStatus({
   const serialized = serializeBookingWithIst(booking);
 
   if (nextStatus === 'confirmed') {
-    await sendBookingConfirmedNotifications(serialized, null);
+    await scheduleNotificationTask(() =>
+      sendBookingConfirmedNotifications(serialized, null)
+    );
   } else if (nextStatus === 'cancelled' || nextStatus === 'rejected') {
-    await sendBookingCancelledNotification(serialized);
+    await scheduleNotificationTask(() =>
+      sendBookingCancelledNotification(serialized)
+    );
   }
 
   return serialized;

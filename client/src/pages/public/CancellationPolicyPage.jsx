@@ -1,10 +1,22 @@
 import useDocumentMeta from '../../hooks/useDocumentMeta';
+import { useVenueData } from '../../context/VenueDataContext';
 import { VENUE_IDENTITY } from '../../config/venueInfo';
+import { formatIsoTimestampToDisplayDate } from '../../utils/formatDate';
 import LegalDocumentLayout from '../../components/legal/LegalDocumentLayout';
 
 const OWNER_CONFIRM_PENDING = 'To be confirmed by owner';
+const DEFAULT_LAST_UPDATED = '01 Mar 2026';
 
 export default function CancellationPolicyPage() {
+  const { venue } = useVenueData();
+  const customContent = venue?.legalPolicies?.cancellationPolicy?.content || '';
+  const updatedRaw = venue?.legalPolicies?.cancellationPolicy?.updatedAt;
+  const formattedUpdated =
+    updatedRaw && new Date(updatedRaw).getTime() <= Date.now()
+      ? formatIsoTimestampToDisplayDate(updatedRaw)
+      : '';
+  const lastUpdated = formattedUpdated || DEFAULT_LAST_UPDATED;
+
   useDocumentMeta({
     title: 'Cancellation & Refund Policy',
     description:
@@ -236,6 +248,8 @@ export default function CancellationPolicyPage() {
       breadcrumbLabel="Cancellation & Refund Policy"
       eyebrow="Booking Changes & Refunds"
       title="Cancellation & Refund Policy"
+      lastUpdated={lastUpdated}
+      customContent={customContent}
       description={`Editable policy framework covering booking cancellations, date rescheduling, and refund processing for ${VENUE_IDENTITY.name}.`}
       reviewBadgeText={OWNER_CONFIRM_PENDING}
       reviewNoticeTitle="Editable Policy Template — Commercial Rules To Be Confirmed by Owner"

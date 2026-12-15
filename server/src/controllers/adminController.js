@@ -155,6 +155,7 @@ export const getAdminOverview = asyncHandler(async (_req, res) => {
 });
 
 export const listAdminCustomers = asyncHandler(async (req, res) => {
+  await expireStaleBookingHolds();
   const { search, source, page, limit } = req.query;
 
   const [bookings, meetings] = await Promise.all([

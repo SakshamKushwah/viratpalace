@@ -38,6 +38,31 @@ export const nonNegativePaise = z
   .int('Monetary values must be stored as integer paise.')
   .min(0, 'Amount in paise cannot be negative.');
 
+function isSafeHttpUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      Boolean(parsed.hostname)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function optionalSafeHttpUrl(maxLength = 600) {
+  return z
+    .string()
+    .trim()
+    .max(maxLength)
+    .nullable()
+    .optional()
+    .refine(
+      (val) => val === null || val === undefined || val === '' || isSafeHttpUrl(val),
+      'Must be a valid http:// or https:// URL.'
+    );
+}
+
 export const objectIdParamsSchema = z.object({
   id: objectIdString,
 });
@@ -466,8 +491,8 @@ export const settingsUpdateBodySchema = z.object({
       state: z.string().trim().max(120).optional(),
       country: z.string().trim().max(120).optional(),
       pinCode: z.string().trim().max(20).nullable().optional(),
-      googleMapsEmbedUrl: z.string().trim().max(1000).nullable().optional(),
-      googleMapsLink: z.string().trim().max(600).nullable().optional(),
+      googleMapsEmbedUrl: optionalSafeHttpUrl(1000),
+      googleMapsLink: optionalSafeHttpUrl(600),
     })
     .optional(),
   contact: z
@@ -481,9 +506,9 @@ export const settingsUpdateBodySchema = z.object({
     .optional(),
   socialLinks: z
     .object({
-      instagram: z.string().trim().max(300).nullable().optional(),
-      facebook: z.string().trim().max(300).nullable().optional(),
-      youtube: z.string().trim().max(300).nullable().optional(),
+      instagram: optionalSafeHttpUrl(300),
+      facebook: optionalSafeHttpUrl(300),
+      youtube: optionalSafeHttpUrl(300),
     })
     .optional(),
   ownerPublicProfile: z
@@ -513,6 +538,7 @@ export const settingsUpdateBodySchema = z.object({
       isAdvanceConfigured: z.boolean().optional(),
       taxPercentage: z.number().min(0).max(100).optional(),
       bookingHoldMinutes: z.number().int().min(5).max(60).optional(),
+      minBookingNoticeDays: z.number().int().min(0).max(365).optional(),
       maxBookingAdvanceMonths: z.number().int().min(1).max(36).optional(),
       maxDaysPerBooking: z.number().int().min(1).max(30).optional(),
     })

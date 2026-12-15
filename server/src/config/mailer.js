@@ -38,6 +38,9 @@ export function getMailTransporter() {
       host: env.SMTP_HOST,
       port: env.SMTP_PORT,
       secure: Boolean(env.SMTP_SECURE),
+      connectionTimeout: 8000,
+      greetingTimeout: 8000,
+      socketTimeout: 10000,
     };
 
     if (env.SMTP_USER && env.SMTP_PASSWORD) {

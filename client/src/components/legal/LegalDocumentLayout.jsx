@@ -1,5 +1,5 @@
 import { Link, useLocation } from 'react-router-dom';
-import { FileText, Scale, ShieldAlert } from 'lucide-react';
+import { Calendar, FileText, Scale, ShieldAlert } from 'lucide-react';
 import { VENUE_IDENTITY } from '../../config/venueInfo';
 import PageHero from '../common/PageHero';
 import Badge from '../common/Badge';
@@ -25,12 +25,16 @@ export default function LegalDocumentLayout({
   eyebrow,
   title,
   description,
+  lastUpdated = '01 Mar 2026',
+  customContent = '',
   reviewBadgeText = 'Pending Owner & Legal Review',
   reviewNoticeTitle,
   reviewNoticeBody,
   sections,
 }) {
   const { pathname } = useLocation();
+  const trimmedCustomContent = String(customContent || '').trim();
+  const hasCustomPolicy = Boolean(trimmedCustomContent);
 
   return (
     <>
@@ -43,6 +47,40 @@ export default function LegalDocumentLayout({
 
       <section className="py-12 lg:py-20 bg-light-surface">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col gap-8">
+          {/* Document Revision Metadata Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-lg bg-light-surface-container border border-light-outline-variant">
+            <span className="font-label text-label-sm uppercase tracking-wider text-light-on-surface-variant">
+              {hasCustomPolicy
+                ? `Published Venue Policy — ${VENUE_IDENTITY.name}`
+                : `Venue Policy Framework (Pending Owner Approval) — ${VENUE_IDENTITY.name}`}
+            </span>
+            <span
+              data-testid="legal-last-updated"
+              className="inline-flex items-center gap-2 font-mono text-label-md text-royal-navy font-semibold"
+            >
+              <Calendar className="w-4 h-4 text-gold-text" aria-hidden="true" />
+              Last Updated: {lastUpdated}
+            </span>
+          </div>
+
+          {/* Owner-Published Custom Policy Text (rendered when configured in Website Settings) */}
+          {hasCustomPolicy ? (
+            <article
+              data-testid="owner-custom-policy-content"
+              className="bg-light-surface-container rounded-xl border-2 border-champagne-gold p-6 sm:p-8 shadow-ambient flex flex-col gap-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-light-outline-variant">
+                <h2 className="font-headline text-title-lg text-light-on-surface">
+                  Owner-Published {title}
+                </h2>
+                <Badge variant="available">Configured by Owner</Badge>
+              </div>
+              <div className="font-body text-body-md text-light-on-surface whitespace-pre-line leading-relaxed">
+                {trimmedCustomContent}
+              </div>
+            </article>
+          ) : null}
+
           {/* Top Review & Draft Transparency Notice */}
           <div
             role="note"

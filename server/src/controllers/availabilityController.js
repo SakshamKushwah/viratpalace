@@ -1,8 +1,11 @@
 import { Availability } from '../models/Availability.js';
+import { Setting } from '../models/Setting.js';
 import { AppError, asyncHandler } from '../middleware/errorMiddleware.js';
 import { sendSuccess } from '../utils/apiResponse.js';
 import {
   enumerateIsoDateRange,
+  getMaxAdvanceIstDate,
+  getMinBookingIstDate,
   getTodayIstDate,
 } from '../utils/dateAndMoneyUtils.js';
 import { recordAudit } from '../services/auditService.js';
@@ -130,11 +133,33 @@ export const checkDateRangeAvailability = asyncHandler(async (req, res) => {
   const { startDate, endDate } = req.query;
   const allDates = enumerateIsoDateRange(startDate, endDate);
 
-  const conflicts = await Availability.find({
-    date: { $gte: startDate, $lte: endDate },
-  })
-    .select('date status -_id')
-    .sort({ date: 1 });
+  const [conflicts, settings] = await Promise.all([
+    Availability.find({
+      date: { $gte: startDate, $lte: endDate },
+    })
+      .select('date status -_id')
+      .sort({ date: 1 }),
+    Setting.findOne({ key: 'main' }).lean(),
+  ]);
+
+  const todayIst = getTodayIstDate();
+  const minBookingNoticeDays = settings?.bookingConfig?.minBookingNoticeDays ?? 10;
+  const maxBookingAdvanceMonths =
+    settings?.bookingConfig?.maxBookingAdvanceMonths ?? 18;
+  const maxDaysPerBooking = settings?.bookingConfig?.maxDaysPerBooking ?? 10;
+  const minOnlineBookingDate = getMinBookingIstDate(minBookingNoticeDays);
+  const maxOnlineBookingDate = getMaxAdvanceIstDate(maxBookingAdvanceMonths);
+
+  let windowError = null;
+  if (startDate < todayIst) {
+    windowError = 'Celebration start date cannot be in the past.';
+  } else if (startDate < minOnlineBookingDate) {
+    windowError = `Online bookings require at least ${minBookingNoticeDays} days advance notice (earliest online date: ${minOnlineBookingDate}).`;
+  } else if (endDate > maxOnlineBookingDate) {
+    windowError = `Online bookings are open up to ${maxBookingAdvanceMonths} months in advance (until ${maxOnlineBookingDate}).`;
+  } else if (allDates.length > maxDaysPerBooking) {
+    windowError = `Online bookings support up to ${maxDaysPerBooking} consecutive days.`;
+  }
 
   return sendSuccess(res, {
     message: 'Date range availability checked.',
@@ -144,6 +169,12 @@ export const checkDateRangeAvailability = asyncHandler(async (req, res) => {
       totalDays: allDates.length,
       available: conflicts.length === 0,
       unavailableDates: conflicts,
+      withinBookingWindow: !windowError,
+      windowError,
+      minBookingNoticeDays,
+      minOnlineBookingDate,
+      maxOnlineBookingDate,
+      maxDaysPerBooking,
     },
   });
 });
@@ -202,6 +233,7 @@ export const blockDates = asyncHandler(async (req, res) => {
 });
 
 export const unblockDates = asyncHandler(async (req, res) => {
+  await releaseExpiredTemporaryHolds();
   const uniqueDates = [...new Set(req.body.dates)].sort();
 
   const result = await Availability.deleteMany({

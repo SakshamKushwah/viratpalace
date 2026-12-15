@@ -23,6 +23,21 @@ export function getTodayIstDate() {
   return istDateFormatter.format(new Date());
 }
 
+export function addDaysToIstDate(isoDate, days = 0) {
+  if (!isValidIsoDateString(isoDate)) return null;
+  const [year, month, day] = isoDate.split('-').map(Number);
+  const utc = new Date(Date.UTC(year, month - 1, day + days));
+  const y = utc.getUTCFullYear();
+  const m = String(utc.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(utc.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function getMinBookingIstDate(noticeDays = 10) {
+  const safeNotice = Math.max(0, Number.isFinite(Number(noticeDays)) ? Number(noticeDays) : 10);
+  return addDaysToIstDate(getTodayIstDate(), safeNotice);
+}
+
 export function getMaxAdvanceIstDate(monthsAhead = 18) {
   const todayIst = getTodayIstDate();
   const [year, month, day] = todayIst.split('-').map(Number);

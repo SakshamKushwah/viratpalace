@@ -1,8 +1,14 @@
 import { useState, useMemo, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw } from 'lucide-react';
+import {
+  AlertCircle,
+  ChevronLeft,
+  ChevronRight,
+  RotateCcw,
+} from 'lucide-react';
 import {
   buildMonthGrid,
   formatDisplayDate,
+  getMaxAdvanceIsoDate,
   getMonthYearLabel,
   getTodayIsoLocal,
 } from '../../utils/formatDate';
@@ -16,25 +22,43 @@ export default function AvailabilityCalendar({
   startDate,
   endDate,
   onSelectRange,
+  onRangeConflict,
+  minBookingDate = '',
+  maxBookingDate = '',
   maxAdvanceMonths = 18,
   refreshKey = 0,
 }) {
-  const todayObj = useMemo(() => new Date(), []);
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
-
-  const minMonth = useMemo(
-    () => ({ year: todayObj.getFullYear(), month: todayObj.getMonth() }),
-    [todayObj]
+  const [todayYear, todayMonthNum] = useMemo(
+    () => todayIso.split('-').map(Number),
+    [todayIso]
+  );
+  const effectiveMinDate =
+    minBookingDate && minBookingDate > todayIso ? minBookingDate : todayIso;
+  const effectiveMaxDate = useMemo(
+    () => maxBookingDate || getMaxAdvanceIsoDate(maxAdvanceMonths),
+    [maxBookingDate, maxAdvanceMonths]
   );
 
+  const minMonth = useMemo(() => {
+    const [y, m] = effectiveMinDate.split('-').map(Number);
+    if (y && m) {
+      return { year: y, month: m - 1 };
+    }
+    return { year: todayYear, month: todayMonthNum - 1 };
+  }, [effectiveMinDate, todayYear, todayMonthNum]);
+
   const maxMonth = useMemo(() => {
-    const limit = new Date(
-      todayObj.getFullYear(),
-      todayObj.getMonth() + maxAdvanceMonths,
-      1
-    );
-    return { year: limit.getFullYear(), month: limit.getMonth() };
-  }, [todayObj, maxAdvanceMonths]);
+    const [y, m] = effectiveMaxDate.split('-').map(Number);
+    if (y && m) {
+      return { year: y, month: m - 1 };
+    }
+    const targetMonthIndex = todayMonthNum - 1 + maxAdvanceMonths;
+    return {
+      year: todayYear + Math.floor(targetMonthIndex / 12),
+      month: targetMonthIndex % 12,
+    };
+  }, [effectiveMaxDate, todayYear, todayMonthNum, maxAdvanceMonths]);
 
   const { dbConnected } = useVenueData();
   const [viewMonth, setViewMonth] = useState({
@@ -43,6 +67,19 @@ export default function AvailabilityCalendar({
   });
   const [awaitingEndDate, setAwaitingEndDate] = useState(false);
   const [statusMap, setStatusMap] = useState({});
+  const [rangeConflictMessage, setRangeConflictMessage] = useState('');
+
+  useEffect(() => {
+    setViewMonth((prev) => {
+      const beforeMin =
+        prev.year < minMonth.year ||
+        (prev.year === minMonth.year && prev.month < minMonth.month);
+      if (beforeMin) {
+        return { year: minMonth.year, month: minMonth.month };
+      }
+      return prev;
+    });
+  }, [minMonth.year, minMonth.month]);
 
   const currentMonthKey = `${viewMonth.year}-${String(
     viewMonth.month + 1
@@ -93,27 +130,52 @@ export default function AvailabilityCalendar({
   };
 
   const handleDateClick = (iso) => {
-    if (iso < todayIso || statusMap[iso]) return;
+    const outOfWindow =
+      iso < effectiveMinDate || (effectiveMaxDate && iso > effectiveMaxDate);
+    if (outOfWindow || statusMap[iso]) return;
 
     if (!startDate || !awaitingEndDate || iso < startDate) {
+      setRangeConflictMessage('');
+      onRangeConflict?.(null);
       onSelectRange(iso, iso);
       setAwaitingEndDate(true);
     } else {
-      // Prevent spanning across booked/held/blocked dates when live statusMap is loaded
-      const hasConflictInSpan = Object.keys(statusMap).some(
-        (lockedDate) => lockedDate >= startDate && lockedDate <= iso
-      );
-      if (hasConflictInSpan) {
-        onSelectRange(iso, iso);
-        setAwaitingEndDate(true);
+      // Prevent spanning across booked/held/blocked dates and explain clearly
+      const conflictingDates = Object.keys(statusMap)
+        .filter((lockedDate) => lockedDate >= startDate && lockedDate <= iso)
+        .sort()
+        .map((date) => ({ date, status: statusMap[date] }));
+
+      if (conflictingDates.length > 0) {
+        const formattedList = conflictingDates
+          .map(
+            (c) =>
+              `${formatDisplayDate(c.date)} (${String(c.status).replace(
+                '_',
+                ' '
+              )})`
+          )
+          .join(', ');
+        const msg = `Cannot select ${formatDisplayDate(startDate)} – ${formatDisplayDate(iso)} because the range includes unavailable dates: ${formattedList}. Please select a different date range.`;
+        setRangeConflictMessage(msg);
+        onRangeConflict?.({
+          startDate,
+          endDate: iso,
+          conflictingDates,
+          message: msg,
+        });
         return;
       }
+      setRangeConflictMessage('');
+      onRangeConflict?.(null);
       onSelectRange(startDate, iso);
       setAwaitingEndDate(false);
     }
   };
 
   const handleClear = () => {
+    setRangeConflictMessage('');
+    onRangeConflict?.(null);
     onSelectRange('', '');
     setAwaitingEndDate(false);
   };
@@ -186,8 +248,14 @@ export default function AvailabilityCalendar({
           }
 
           const isPast = cell.iso < todayIso;
+          const isBeforeMinNotice =
+            cell.iso >= todayIso && cell.iso < effectiveMinDate;
+          const isAfterMaxWindow =
+            Boolean(effectiveMaxDate) && cell.iso > effectiveMaxDate;
+          const isOutOfWindow = isPast || isBeforeMinNotice || isAfterMaxWindow;
           const liveStatus = statusMap[cell.iso] || null;
           const isUnavailableLive = Boolean(liveStatus);
+          const isCellDisabled = isOutOfWindow || isUnavailableLive;
           const isStart = Boolean(startDate && cell.iso === startDate);
           const isEnd = Boolean(endDate && cell.iso === endDate);
           const isInRange = Boolean(
@@ -200,7 +268,7 @@ export default function AvailabilityCalendar({
 
           let cellClasses =
             'bg-light-surface text-light-on-surface border-light-outline-variant hover:border-light-primary hover:bg-light-secondary-container/40';
-          if (isPast) {
+          if (isOutOfWindow) {
             cellClasses =
               'bg-light-surface-container-low text-light-outline/60 border-transparent cursor-not-allowed';
           } else if (liveStatus === 'booked') {
@@ -220,24 +288,30 @@ export default function AvailabilityCalendar({
               'bg-light-secondary-container text-light-on-secondary-container border-champagne-gold/60 font-bold';
           }
 
+          let disabledReason = ' (Selectable)';
+          if (isPast) {
+            disabledReason = ' (Past date, unavailable)';
+          } else if (isBeforeMinNotice) {
+            disabledReason = ' (Within minimum advance notice window, unavailable)';
+          } else if (isAfterMaxWindow) {
+            disabledReason = ' (Beyond maximum advance booking window, unavailable)';
+          } else if (liveStatus) {
+            disabledReason = ` (${liveStatus.replace('_', ' ')})`;
+          } else if (isStart || isEnd) {
+            disabledReason = ' (Selected)';
+          }
+
           return (
             <button
               key={cell.iso}
               type="button"
-              disabled={isPast || isUnavailableLive}
+              disabled={isCellDisabled}
               onClick={() => handleDateClick(cell.iso)}
-              aria-label={`${formatDisplayDate(cell.iso)}${
-                isPast
-                  ? ' (Past date, unavailable)'
-                  : liveStatus
-                    ? ` (${liveStatus.replace('_', ' ')})`
-                    : isStart || isEnd
-                      ? ' (Selected)'
-                      : ' (Selectable)'
-              }`}
+              title={disabledReason.trim().replace(/^\(|\)$/g, '')}
+              aria-label={`${formatDisplayDate(cell.iso)}${disabledReason}`}
               aria-pressed={isStart || isEnd || isInRange}
               className={`relative h-11 sm:h-12 w-full rounded-md border font-body text-body-md tabular-nums flex flex-col items-center justify-center transition-colors duration-150 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-light-primary ${
-                isPast || isUnavailableLive ? '' : 'cursor-pointer'
+                isCellDisabled ? '' : 'cursor-pointer'
               } ${cellClasses}`}
             >
               <span>{cell.day}</span>
@@ -251,6 +325,31 @@ export default function AvailabilityCalendar({
           );
         })}
       </div>
+
+      {rangeConflictMessage ? (
+        <div
+          role="alert"
+          className="p-3.5 rounded-lg bg-status-booked/10 border border-status-booked/30 text-status-booked font-body text-body-md flex items-start justify-between gap-3"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle
+              className="w-5 h-5 shrink-0 mt-0.5"
+              aria-hidden="true"
+            />
+            <span>{rangeConflictMessage}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setRangeConflictMessage('');
+              onRangeConflict?.(null);
+            }}
+            className="text-label-sm font-label underline shrink-0 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      ) : null}
 
       <CalendarLegend />
     </div>

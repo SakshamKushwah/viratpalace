@@ -4,6 +4,7 @@ import { Setting } from '../models/Setting.js';
 import { User } from '../models/User.js';
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
+import { recordAudit } from './auditService.js';
 import {
   getMailTransporter,
   getVerifiedFromHeader,
@@ -79,6 +80,44 @@ async function claimNotificationOnce(Model, entityId, dedupKey) {
   }
 }
 
+const EMAIL_SEND_TIMEOUT_MS = 12000;
+
+async function releaseNotificationClaim(Model, entityId, dedupKey) {
+  if (!Model || !entityId || !dedupKey) return;
+  try {
+    await Model.updateOne(
+      { _id: entityId },
+      { $pull: { notificationsSent: dedupKey } }
+    );
+  } catch (err) {
+    logger.warn(
+      { errorName: err?.name, dedupKey },
+      'Failed to release notification deduplication claim'
+    );
+  }
+}
+
+/**
+ * Dispatches notification tasks asynchronously in runtime environments so
+ * slow/blocked outbound SMTP on hosting platforms never stalls HTTP responses,
+ * while awaiting deterministically during automated Vitest execution.
+ */
+export async function scheduleNotificationTask(taskFn) {
+  if (typeof taskFn !== 'function') return null;
+  if (process.env.NODE_ENV === 'test') {
+    return taskFn();
+  }
+  void Promise.resolve()
+    .then(taskFn)
+    .catch((err) => {
+      logger.warn(
+        { errorName: err?.name },
+        'Background email notification task failed (non-fatal)'
+      );
+    });
+  return null;
+}
+
 export async function dispatchEmailSafely({
   to,
   subject,
@@ -86,6 +125,9 @@ export async function dispatchEmailSafely({
   text,
   notificationType,
   entityCode = null,
+  entityType = 'notification',
+  entityId = null,
+  timeoutMs = EMAIL_SEND_TIMEOUT_MS,
 }) {
   if (!to) {
     logger.info(
@@ -112,15 +154,27 @@ export async function dispatchEmailSafely({
     return { sent: false, reason: 'missing_from_address' };
   }
 
+  let timeoutId = null;
   try {
     const transporter = getMailTransporter();
-    const info = await transporter.sendMail({
-      from: fromHeader,
-      to,
-      subject,
-      html,
-      text,
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        const timeoutErr = new Error('SMTP sendMail timed out.');
+        timeoutErr.code = 'ETIMEDOUT';
+        reject(timeoutErr);
+      }, timeoutMs);
     });
+
+    const info = await Promise.race([
+      transporter.sendMail({
+        from: fromHeader,
+        to,
+        subject,
+        html,
+        text,
+      }),
+      timeoutPromise,
+    ]);
     logger.info(
       {
         notificationType,
@@ -132,6 +186,8 @@ export async function dispatchEmailSafely({
     );
     return { sent: true, messageId: info?.messageId || null };
   } catch (err) {
+    const reason =
+      err?.code === 'ETIMEDOUT' ? 'smtp_timeout' : 'smtp_delivery_failed';
     logger.error(
       {
         notificationType,
@@ -139,11 +195,56 @@ export async function dispatchEmailSafely({
         status: 'failed',
         errorName: err?.name,
         errorCode: err?.code || null,
+        reason,
       },
       'Transactional email delivery failed (non-fatal)'
     );
-    return { sent: false, reason: 'smtp_delivery_failed' };
+    try {
+      await recordAudit({
+        actorType: 'system',
+        action: 'EMAIL_NOTIFICATION_FAILED',
+        entityType,
+        entityId: entityId || null,
+        summary: `Non-fatal email delivery failure (${notificationType}) for ${entityCode || 'system'}.`,
+        metadata: {
+          notificationType,
+          entityCode,
+          reason,
+          errorCode: err?.code || null,
+        },
+      });
+    } catch {
+      // Never allow audit logging issues to escape email fault-tolerance boundary
+    }
+    return { sent: false, reason };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
+}
+
+async function dispatchDeduplicatedEmail({
+  Model,
+  entityId,
+  dedupKey,
+  emailOptions,
+}) {
+  const claimed = await claimNotificationOnce(Model, entityId, dedupKey);
+  if (!claimed) return { skippedDuplicate: true };
+
+  const result = await dispatchEmailSafely({
+    ...emailOptions,
+    entityId,
+  });
+
+  if (
+    !result.sent &&
+    (result.reason === 'smtp_delivery_failed' || result.reason === 'smtp_timeout')
+  ) {
+    // Release claim only on transient delivery failures so safe retries can re-attempt without duplicating delivered recipients
+    await releaseNotificationClaim(Model, entityId, dedupKey);
+  }
+
+  return result;
 }
 
 // ============================================================================
@@ -152,13 +253,6 @@ export async function dispatchEmailSafely({
 
 export async function sendBookingHoldNotifications(booking) {
   try {
-    const claimed = await claimNotificationOnce(
-      Booking,
-      booking._id,
-      'booking_hold_created'
-    );
-    if (!claimed) return { skippedDuplicate: true };
-
     const settings = await loadSettingsSnapshot();
     const ownerEmail = await resolveConfiguredOwnerEmail(settings);
 
@@ -166,17 +260,29 @@ export async function sendBookingHoldNotifications(booking) {
     const ownerTpl = buildOwnerNewBookingHoldEmail(booking, settings);
 
     const [customerResult, ownerResult] = await Promise.all([
-      dispatchEmailSafely({
-        to: booking.customer?.email,
-        ...customerTpl,
-        notificationType: 'booking_hold_customer',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: 'booking_hold_created:customer',
+        emailOptions: {
+          to: booking.customer?.email,
+          ...customerTpl,
+          notificationType: 'booking_hold_customer',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
-      dispatchEmailSafely({
-        to: ownerEmail,
-        ...ownerTpl,
-        notificationType: 'booking_hold_owner',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: 'booking_hold_created:owner',
+        emailOptions: {
+          to: ownerEmail,
+          ...ownerTpl,
+          notificationType: 'booking_hold_owner',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
     ]);
 
@@ -192,13 +298,6 @@ export async function sendBookingConfirmedNotifications(
   payment = null
 ) {
   try {
-    const claimed = await claimNotificationOnce(
-      Booking,
-      booking._id,
-      'booking_confirmed'
-    );
-    if (!claimed) return { skippedDuplicate: true };
-
     const settings = await loadSettingsSnapshot();
     const ownerEmail = await resolveConfiguredOwnerEmail(settings);
 
@@ -210,17 +309,29 @@ export async function sendBookingConfirmedNotifications(
     const ownerTpl = buildOwnerPaymentCapturedEmail(booking, payment, settings);
 
     const [customerResult, ownerResult] = await Promise.all([
-      dispatchEmailSafely({
-        to: booking.customer?.email,
-        ...customerTpl,
-        notificationType: 'booking_confirmed_customer',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: 'booking_confirmed:customer',
+        emailOptions: {
+          to: booking.customer?.email,
+          ...customerTpl,
+          notificationType: 'booking_confirmed_customer',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
-      dispatchEmailSafely({
-        to: ownerEmail,
-        ...ownerTpl,
-        notificationType: 'payment_captured_owner',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: 'booking_confirmed:owner',
+        emailOptions: {
+          to: ownerEmail,
+          ...ownerTpl,
+          notificationType: 'payment_captured_owner',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
     ]);
 
@@ -240,12 +351,7 @@ export async function sendPaymentFailedNotifications(booking, payment) {
       payment?.gatewayPaymentId ||
       payment?.gatewayOrderId ||
       String(payment?._id || 'attempt');
-    const claimed = await claimNotificationOnce(
-      Booking,
-      booking._id,
-      `payment_failed:${paymentKey}`
-    );
-    if (!claimed) return { skippedDuplicate: true };
+    const baseKey = `payment_failed:${paymentKey}`;
 
     const settings = await loadSettingsSnapshot();
     const ownerEmail = await resolveConfiguredOwnerEmail(settings);
@@ -258,17 +364,29 @@ export async function sendPaymentFailedNotifications(booking, payment) {
     const ownerTpl = buildOwnerPaymentFailedEmail(booking, payment, settings);
 
     const [customerResult, ownerResult] = await Promise.all([
-      dispatchEmailSafely({
-        to: booking.customer?.email,
-        ...customerTpl,
-        notificationType: 'payment_failed_customer',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: `${baseKey}:customer`,
+        emailOptions: {
+          to: booking.customer?.email,
+          ...customerTpl,
+          notificationType: 'payment_failed_customer',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
-      dispatchEmailSafely({
-        to: ownerEmail,
-        ...ownerTpl,
-        notificationType: 'payment_failed_owner',
-        entityCode: booking.bookingCode,
+      dispatchDeduplicatedEmail({
+        Model: Booking,
+        entityId: booking._id,
+        dedupKey: `${baseKey}:owner`,
+        emailOptions: {
+          to: ownerEmail,
+          ...ownerTpl,
+          notificationType: 'payment_failed_owner',
+          entityCode: booking.bookingCode,
+          entityType: 'booking',
+        },
       }),
     ]);
 
@@ -284,21 +402,20 @@ export async function sendPaymentFailedNotifications(booking, payment) {
 
 export async function sendBookingCancelledNotification(booking) {
   try {
-    const claimed = await claimNotificationOnce(
-      Booking,
-      booking._id,
-      `booking_${booking.status}`
-    );
-    if (!claimed) return { skippedDuplicate: true };
-
     const settings = await loadSettingsSnapshot();
     const customerTpl = buildCustomerBookingCancelledEmail(booking, settings);
 
-    const customerResult = await dispatchEmailSafely({
-      to: booking.customer?.email,
-      ...customerTpl,
-      notificationType: 'booking_cancelled_customer',
-      entityCode: booking.bookingCode,
+    const customerResult = await dispatchDeduplicatedEmail({
+      Model: Booking,
+      entityId: booking._id,
+      dedupKey: `booking_${booking.status}:customer`,
+      emailOptions: {
+        to: booking.customer?.email,
+        ...customerTpl,
+        notificationType: 'booking_cancelled_customer',
+        entityCode: booking.bookingCode,
+        entityType: 'booking',
+      },
     });
 
     return { customerResult };
@@ -313,13 +430,6 @@ export async function sendBookingCancelledNotification(booking) {
 
 export async function sendMeetingCreatedNotifications(meeting) {
   try {
-    const claimed = await claimNotificationOnce(
-      Meeting,
-      meeting._id,
-      'meeting_created'
-    );
-    if (!claimed) return { skippedDuplicate: true };
-
     const settings = await loadSettingsSnapshot();
     const ownerEmail = await resolveConfiguredOwnerEmail(settings);
 
@@ -327,17 +437,29 @@ export async function sendMeetingCreatedNotifications(meeting) {
     const ownerTpl = buildOwnerNewMeetingRequestEmail(meeting, settings);
 
     const [customerResult, ownerResult] = await Promise.all([
-      dispatchEmailSafely({
-        to: meeting.email,
-        ...customerTpl,
-        notificationType: 'meeting_received_customer',
-        entityCode: meeting.meetingCode,
+      dispatchDeduplicatedEmail({
+        Model: Meeting,
+        entityId: meeting._id,
+        dedupKey: 'meeting_created:customer',
+        emailOptions: {
+          to: meeting.email,
+          ...customerTpl,
+          notificationType: 'meeting_received_customer',
+          entityCode: meeting.meetingCode,
+          entityType: 'meeting',
+        },
       }),
-      dispatchEmailSafely({
-        to: ownerEmail,
-        ...ownerTpl,
-        notificationType: 'meeting_received_owner',
-        entityCode: meeting.meetingCode,
+      dispatchDeduplicatedEmail({
+        Model: Meeting,
+        entityId: meeting._id,
+        dedupKey: 'meeting_created:owner',
+        emailOptions: {
+          to: ownerEmail,
+          ...ownerTpl,
+          notificationType: 'meeting_received_owner',
+          entityCode: meeting.meetingCode,
+          entityType: 'meeting',
+        },
       }),
     ]);
 
@@ -355,10 +477,7 @@ export async function sendMeetingStatusNotifications(meeting) {
   try {
     const status = meeting.status;
     const scheduleStamp = `${meeting.scheduledDate || ''}:${meeting.scheduledTimeSlot || ''}`;
-    const dedupKey = `meeting_status:${status}:${scheduleStamp}`;
-
-    const claimed = await claimNotificationOnce(Meeting, meeting._id, dedupKey);
-    if (!claimed) return { skippedDuplicate: true };
+    const baseKey = `meeting_status:${status}:${scheduleStamp}`;
 
     const settings = await loadSettingsSnapshot();
     const ownerEmail = await resolveConfiguredOwnerEmail(settings);
@@ -375,11 +494,17 @@ export async function sendMeetingStatusNotifications(meeting) {
     const promises = [];
     if (customerTpl) {
       promises.push(
-        dispatchEmailSafely({
-          to: meeting.email,
-          ...customerTpl,
-          notificationType: `meeting_${status}_customer`,
-          entityCode: meeting.meetingCode,
+        dispatchDeduplicatedEmail({
+          Model: Meeting,
+          entityId: meeting._id,
+          dedupKey: `${baseKey}:customer`,
+          emailOptions: {
+            to: meeting.email,
+            ...customerTpl,
+            notificationType: `meeting_${status}_customer`,
+            entityCode: meeting.meetingCode,
+            entityType: 'meeting',
+          },
         })
       );
     }
@@ -387,11 +512,17 @@ export async function sendMeetingStatusNotifications(meeting) {
     if (status === 'rescheduled' || status === 'cancelled') {
       const ownerTpl = buildOwnerMeetingUpdatedEmail(meeting, settings);
       promises.push(
-        dispatchEmailSafely({
-          to: ownerEmail,
-          ...ownerTpl,
-          notificationType: `meeting_${status}_owner`,
-          entityCode: meeting.meetingCode,
+        dispatchDeduplicatedEmail({
+          Model: Meeting,
+          entityId: meeting._id,
+          dedupKey: `${baseKey}:owner`,
+          emailOptions: {
+            to: ownerEmail,
+            ...ownerTpl,
+            notificationType: `meeting_${status}_owner`,
+            entityCode: meeting.meetingCode,
+            entityType: 'meeting',
+          },
         })
       );
     }

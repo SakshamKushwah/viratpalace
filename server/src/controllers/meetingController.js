@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Meeting } from '../models/Meeting.js';
+import { buildMeetingSlotLockKey, Meeting } from '../models/Meeting.js';
 import { Setting } from '../models/Setting.js';
 import { AppError, asyncHandler } from '../middleware/errorMiddleware.js';
 import { sendSuccess } from '../utils/apiResponse.js';
@@ -11,6 +11,7 @@ import {
 } from '../utils/dateAndMoneyUtils.js';
 import { recordAudit } from '../services/auditService.js';
 import {
+  scheduleNotificationTask,
   sendMeetingCreatedNotifications,
   sendMeetingStatusNotifications,
 } from '../services/emailService.js';
@@ -154,20 +155,7 @@ export const createPublicMeetingRequest = asyncHandler(async (req, res) => {
   const normalizedPhone = normalizeIndianMobile(phone);
   const normalizedEmail = email.trim().toLowerCase();
 
-  // Block overlapping appointment if an approved or rescheduled meeting already occupies this slot
-  const confirmedConflict = await Meeting.exists({
-    status: { $in: ['approved', 'rescheduled'] },
-    scheduledDate: preferredDate,
-    scheduledTimeSlot: preferredTimeSlot,
-  });
-
-  if (confirmedConflict) {
-    throw new AppError(
-      `Time slot "${preferredTimeSlot}" on ${preferredDate} is already reserved. Please select another available slot.`,
-      409,
-      'MEETING_SLOT_CONFLICT'
-    );
-  }
+  await Meeting.createIndexes();
 
   // Block duplicate active pending submissions from the same visitor for the same date & slot
   const duplicatePending = await Meeting.exists({
@@ -185,19 +173,57 @@ export const createPublicMeetingRequest = asyncHandler(async (req, res) => {
     );
   }
 
-  const meetingCode = await generateUniqueMeetingCode();
-
-  const created = await Meeting.create({
-    meetingCode,
-    customerName: customerName.trim(),
-    phone: normalizedPhone,
-    email: normalizedEmail,
-    purpose,
-    preferredDate,
-    preferredTimeSlot,
-    message: (message || '').trim(),
-    status: 'pending',
+  // Block ANY other visitor from requesting a slot already occupied by a pending, approved, or rescheduled meeting
+  const slotOccupied = await Meeting.exists({
+    $or: [
+      {
+        status: { $in: ['approved', 'rescheduled'] },
+        scheduledDate: preferredDate,
+        scheduledTimeSlot: preferredTimeSlot,
+      },
+      {
+        status: 'pending',
+        preferredDate,
+        preferredTimeSlot,
+      },
+    ],
   });
+
+  if (slotOccupied) {
+    throw new AppError(
+      `Time slot "${preferredTimeSlot}" on ${preferredDate} is already reserved. Please select another available slot.`,
+      409,
+      'MEETING_SLOT_CONFLICT'
+    );
+  }
+
+  const meetingCode = await generateUniqueMeetingCode();
+  const slotLockKey = buildMeetingSlotLockKey(preferredDate, preferredTimeSlot);
+
+  let created;
+  try {
+    created = await Meeting.create({
+      meetingCode,
+      customerName: customerName.trim(),
+      phone: normalizedPhone,
+      email: normalizedEmail,
+      purpose,
+      preferredDate,
+      preferredTimeSlot,
+      activeSlotLockKey: slotLockKey,
+      message: (message || '').trim(),
+      status: 'pending',
+    });
+  } catch (err) {
+    if (err?.code === 11000 && !err?.keyPattern?.meetingCode) {
+      throw new AppError(
+        `Time slot "${preferredTimeSlot}" on ${preferredDate} is already reserved. Please select another available slot.`,
+        409,
+        'MEETING_SLOT_CONFLICT'
+      );
+    }
+    throw err;
+  }
 
   await recordAudit({
     req,
@@ -214,7 +240,7 @@ export const createPublicMeetingRequest = asyncHandler(async (req, res) => {
     },
   });
 
-  await sendMeetingCreatedNotifications(created);
+  await scheduleNotificationTask(() => sendMeetingCreatedNotifications(created));
 
   return sendSuccess(res, {
     statusCode: 201,
@@ -337,6 +363,7 @@ export const updateMeetingStatus = asyncHandler(async (req, res) => {
   }
 
   if (status === 'approved' || status === 'rescheduled') {
+    await Meeting.createIndexes();
     const targetDate =
       status === 'rescheduled'
         ? scheduledDate
@@ -373,16 +400,31 @@ export const updateMeetingStatus = asyncHandler(async (req, res) => {
 
     meeting.scheduledDate = targetDate;
     meeting.scheduledTimeSlot = targetSlot;
-  } else if (status === 'rejected' || status === 'cancelled') {
-    meeting.scheduledDate = null;
-    meeting.scheduledTimeSlot = null;
+    meeting.activeSlotLockKey = buildMeetingSlotLockKey(targetDate, targetSlot);
+  } else if (status === 'rejected' || status === 'cancelled' || status === 'completed') {
+    if (status === 'rejected' || status === 'cancelled') {
+      meeting.scheduledDate = null;
+      meeting.scheduledTimeSlot = null;
+    }
+    meeting.activeSlotLockKey = null;
   }
 
   meeting.status = status;
   if (rejectionReason !== undefined) meeting.rejectionReason = rejectionReason;
   if (ownerNotes !== undefined) meeting.ownerNotes = ownerNotes;
 
-  await meeting.save();
+  try {
+    await meeting.save();
+  } catch (err) {
+    if (err?.code === 11000) {
+      throw new AppError(
+        'Selected date and time slot is already occupied by another appointment.',
+        409,
+        'MEETING_SLOT_CONFLICT'
+      );
+    }
+    throw err;
+  }
 
   await recordAudit({
     req,
@@ -392,7 +434,7 @@ export const updateMeetingStatus = asyncHandler(async (req, res) => {
     summary: `Updated meeting ${meeting.meetingCode} status to ${status}.`,
   });
 
-  await sendMeetingStatusNotifications(meeting);
+  await scheduleNotificationTask(() => sendMeetingStatusNotifications(meeting));
 
   return sendSuccess(res, {
     message: `Meeting status updated to ${status}.`,

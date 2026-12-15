@@ -26,6 +26,8 @@ import { formatPaiseToInr } from '../../utils/formatCurrency';
 import {
   formatDisplayDate,
   getInclusiveDays,
+  getMaxAdvanceIsoDate,
+  getMinBookingIsoDate,
   getTodayIsoLocal,
 } from '../../utils/formatDate';
 import {
@@ -50,6 +52,20 @@ import Badge from '../../components/common/Badge';
 import Button from '../../components/common/Button';
 import AvailabilityCalendar from '../../components/calendar/AvailabilityCalendar';
 import HoldCountdownTimer from '../../components/booking/HoldCountdownTimer';
+
+const ACTIVE_HOLD_STORAGE_KEY = 'vp_active_booking_hold';
+
+function readStoredActiveHold() {
+  try {
+    if (typeof window === 'undefined' || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(ACTIVE_HOLD_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return parsed?.bookingCode ? parsed : null;
+  } catch {
+    return null;
+  }
+}
 
 function getBookingBadgeVariant(status) {
   if (status === 'confirmed' || status === 'completed') return 'available';
@@ -83,8 +99,9 @@ export default function BookingPage() {
   const initialSlug = searchParams.get('event');
   const receiptRef = useRef(null);
 
+  const minBookingNoticeDays = venue.bookingConfig?.minBookingNoticeDays ?? 10;
   const maxAdvanceMonths = venue.bookingConfig?.maxBookingAdvanceMonths ?? 18;
-  const maxDaysPerBooking = venue.bookingConfig?.maxDaysPerBooking ?? 7;
+  const maxDaysPerBooking = venue.bookingConfig?.maxDaysPerBooking ?? 10;
   const holdDurationMinutes = venue.bookingConfig?.bookingHoldMinutes ?? 15;
 
   const [selectedSlug, setSelectedSlug] = useState(() => {
@@ -149,8 +166,10 @@ export default function BookingPage() {
   });
   const [showDailyBreakdown, setShowDailyBreakdown] = useState(false);
 
-  // Created booking hold & Razorpay payment receipt state
-  const [createdBooking, setCreatedBooking] = useState(null);
+  // Created booking hold & Razorpay payment receipt state (resilient across page reloads)
+  const [createdBooking, setCreatedBooking] = useState(() => readStoredActiveHold());
+  const [holdExpiredLocally, setHoldExpiredLocally] = useState(false);
+  const [calendarConflictMessage, setCalendarConflictMessage] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
   const [refreshingReceipt, setRefreshingReceipt] = useState(false);
   const [paymentProcessing, setPaymentProcessing] = useState(false);
@@ -164,10 +183,73 @@ export default function BookingPage() {
   const [lookupError, setLookupError] = useState('');
 
   const todayIso = useMemo(() => getTodayIsoLocal(), []);
+  const minOnlineBookingDate = useMemo(
+    () =>
+      venue.bookingConfig?.minOnlineBookingDate ||
+      getMinBookingIsoDate(minBookingNoticeDays),
+    [venue.bookingConfig?.minOnlineBookingDate, minBookingNoticeDays]
+  );
+  const maxOnlineBookingDate = useMemo(
+    () =>
+      venue.bookingConfig?.maxOnlineBookingDate ||
+      getMaxAdvanceIsoDate(maxAdvanceMonths),
+    [venue.bookingConfig?.maxOnlineBookingDate, maxAdvanceMonths]
+  );
   const durationDays = useMemo(
     () => getInclusiveDays(formValues.startDate, formValues.endDate),
     [formValues.startDate, formValues.endDate]
   );
+
+  const windowValidationError = useMemo(() => {
+    const { startDate, endDate } = formValues;
+    if (!startDate) return '';
+    if (startDate < todayIso) {
+      return 'Celebration start date cannot be in the past.';
+    }
+    if (startDate < minOnlineBookingDate) {
+      return `Online bookings require at least ${minBookingNoticeDays} days advance notice. Earliest bookable date is ${formatDisplayDate(minOnlineBookingDate)}.`;
+    }
+    if (endDate && endDate < startDate) {
+      return 'Celebration end date must be on or after the start date.';
+    }
+    if (startDate > maxOnlineBookingDate || (endDate && endDate > maxOnlineBookingDate)) {
+      return `Online bookings are currently open up to ${maxAdvanceMonths} months in advance (until ${formatDisplayDate(maxOnlineBookingDate)}).`;
+    }
+    if (durationDays && durationDays > maxDaysPerBooking) {
+      return `Online reservations support up to ${maxDaysPerBooking} consecutive days per request.`;
+    }
+    return '';
+  }, [
+    formValues.startDate,
+    formValues.endDate,
+    todayIso,
+    minOnlineBookingDate,
+    minBookingNoticeDays,
+    maxOnlineBookingDate,
+    maxAdvanceMonths,
+    durationDays,
+    maxDaysPerBooking,
+  ]);
+
+  useEffect(() => {
+    try {
+      if (typeof window === 'undefined' || !window.sessionStorage) return;
+      const canRecoverHold =
+        createdBooking?.bookingCode &&
+        ['pending_hold', 'payment_failed'].includes(createdBooking?.status) &&
+        !holdExpiredLocally;
+      if (canRecoverHold) {
+        window.sessionStorage.setItem(
+          ACTIVE_HOLD_STORAGE_KEY,
+          JSON.stringify(createdBooking)
+        );
+      } else {
+        window.sessionStorage.removeItem(ACTIVE_HOLD_STORAGE_KEY);
+      }
+    } catch {
+      // Non-fatal storage error
+    }
+  }, [createdBooking, holdExpiredLocally]);
 
   const selectedAmenitiesPayload = useMemo(
     () =>
@@ -327,9 +409,73 @@ export default function BookingPage() {
     selectedAmenitiesPayload,
   ]);
 
+  const hasSyncedStoredHoldRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+
+  // Sync any restored sessionStorage hold with live server state on mount
+  useEffect(() => {
+    if (!dbConnected || hasSyncedStoredHoldRef.current || !createdBooking?.bookingCode) {
+      return undefined;
+    }
+    hasSyncedStoredHoldRef.current = true;
+    refreshInFlightRef.current = true;
+    let cancelled = false;
+
+    fetchPublicBookingStatus(createdBooking.bookingCode)
+      .then((latest) => {
+        if (cancelled || !latest) return;
+        setCreatedBooking((prev) =>
+          prev
+            ? {
+                ...prev,
+                status: latest.status,
+                paymentStatus: latest.paymentStatus,
+                holdExpiresAt: latest.holdExpiresAt,
+                holdExpiresAtIst: latest.holdExpiresAtIst,
+                confirmedAtIst: latest.confirmedAtIst ?? prev.confirmedAtIst,
+                cancelledAtIst: latest.cancelledAtIst ?? prev.cancelledAtIst,
+                isAdvanceConfigured:
+                  latest.isAdvanceConfigured ?? prev.isAdvanceConfigured,
+                isOnlinePaymentEnabled:
+                  latest.isOnlinePaymentEnabled ?? prev.isOnlinePaymentEnabled,
+                pricing: {
+                  ...prev.pricing,
+                  ...(latest.pricing || {}),
+                },
+              }
+            : prev
+        );
+        if (latest.status === 'expired' || latest.status === 'expired_conflict') {
+          setHoldExpiredLocally(true);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        if (err?.code === 'BOOKING_NOT_FOUND' || err?.status === 404) {
+          try {
+            window.sessionStorage?.removeItem(ACTIVE_HOLD_STORAGE_KEY);
+          } catch {
+            // Non-fatal
+          }
+          setHoldExpiredLocally(false);
+          setCreatedBooking(null);
+        }
+      })
+      .finally(() => {
+        refreshInFlightRef.current = false;
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dbConnected, createdBooking?.bookingCode]);
+
   const updateField = (field, value) => {
     setFormValues((prev) => ({ ...prev, [field]: value }));
     setSubmitError('');
+    if (field === 'startDate' || field === 'endDate') {
+      setCalendarConflictMessage('');
+    }
     if (fieldErrors[field]) {
       setFieldErrors((prev) => {
         const next = { ...prev };
@@ -340,6 +486,7 @@ export default function BookingPage() {
   };
 
   const handleCalendarRange = (startIso, endIso) => {
+    setCalendarConflictMessage('');
     setFormValues((prev) => ({
       ...prev,
       startDate: startIso,
@@ -411,6 +558,14 @@ export default function BookingPage() {
       return;
     }
 
+    if (windowValidationError) {
+      setFieldErrors({
+        startDate: windowValidationError,
+      });
+      setSubmitError(windowValidationError);
+      return;
+    }
+
     if (durationDays && durationDays > maxDaysPerBooking) {
       setFieldErrors({
         endDate: `Bookings cannot exceed ${maxDaysPerBooking} consecutive days online.`,
@@ -445,6 +600,8 @@ export default function BookingPage() {
         policyConsent: true,
       });
 
+      hasSyncedStoredHoldRef.current = true;
+      setHoldExpiredLocally(false);
       setCreatedBooking(booking);
       setPaymentNotice({ type: '', message: '' });
       setVerifiedPaymentInfo(null);
@@ -466,7 +623,8 @@ export default function BookingPage() {
   };
 
   const handleRefreshReceiptStatus = useCallback(async () => {
-    if (!createdBooking?.bookingCode) return;
+    if (!createdBooking?.bookingCode || refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     setRefreshingReceipt(true);
     try {
       const latest = await fetchPublicBookingStatus(createdBooking.bookingCode);
@@ -479,6 +637,10 @@ export default function BookingPage() {
                 paymentStatus: latest.paymentStatus,
                 holdExpiresAt: latest.holdExpiresAt,
                 holdExpiresAtIst: latest.holdExpiresAtIst,
+                confirmedAtIst: latest.confirmedAtIst ?? prev.confirmedAtIst,
+                cancelledAtIst: latest.cancelledAtIst ?? prev.cancelledAtIst,
+                isAdvanceConfigured:
+                  latest.isAdvanceConfigured ?? prev.isAdvanceConfigured,
                 isOnlinePaymentEnabled:
                   latest.isOnlinePaymentEnabled ?? prev.isOnlinePaymentEnabled,
                 pricing: {
@@ -488,11 +650,23 @@ export default function BookingPage() {
               }
             : prev
         );
+        if (latest.status === 'expired' || latest.status === 'expired_conflict') {
+          setHoldExpiredLocally(true);
+        }
       }
       setCalendarRefreshKey((k) => k + 1);
-    } catch {
-      // Keep existing receipt visible if refresh fails transiently
+    } catch (err) {
+      if (err?.code === 'BOOKING_NOT_FOUND' || err?.status === 404) {
+        try {
+          window.sessionStorage?.removeItem(ACTIVE_HOLD_STORAGE_KEY);
+        } catch {
+          // Non-fatal
+        }
+        setHoldExpiredLocally(false);
+        setCreatedBooking(null);
+      }
     } finally {
+      refreshInFlightRef.current = false;
       setRefreshingReceipt(false);
     }
   }, [createdBooking?.bookingCode]);
@@ -509,6 +683,8 @@ export default function BookingPage() {
 
   const handleStartNewBooking = () => {
     setCreatedBooking(null);
+    setHoldExpiredLocally(false);
+    setCalendarConflictMessage('');
     setPaymentNotice({ type: '', message: '' });
     setVerifiedPaymentInfo(null);
     setFormValues((prev) => ({
@@ -524,8 +700,31 @@ export default function BookingPage() {
     setCalendarRefreshKey((k) => k + 1);
   };
 
+  const isHoldExpired = Boolean(
+    holdExpiredLocally ||
+      createdBooking?.status === 'expired' ||
+      (['pending_hold', 'payment_failed'].includes(createdBooking?.status) &&
+        createdBooking?.holdExpiresAt &&
+        new Date(createdBooking.holdExpiresAt).getTime() <= Date.now())
+  );
+
+  const handleCountdownExpired = useCallback(async () => {
+    setHoldExpiredLocally(true);
+    await handleRefreshReceiptStatus();
+  }, [handleRefreshReceiptStatus]);
+
   const handleLaunchRazorpayCheckout = async () => {
     if (!createdBooking?._id || !createdBooking?.bookingCode) return;
+
+    if (isHoldExpired) {
+      setPaymentNotice({
+        type: 'error',
+        message:
+          'This temporary booking hold has expired and cannot accept payment. Please start a fresh reservation.',
+      });
+      await handleRefreshReceiptStatus();
+      return;
+    }
 
     setPaymentProcessing(true);
     setPaymentNotice({ type: '', message: '' });
@@ -697,6 +896,8 @@ export default function BookingPage() {
     !pricingState.notConfiguredMessage &&
     !pricingState.loading &&
     Boolean(pricingState.breakdown) &&
+    !windowValidationError &&
+    !calendarConflictMessage &&
     availabilityCheck.available !== false &&
     !submitting;
 
@@ -769,12 +970,13 @@ export default function BookingPage() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-3">
-                  {(createdBooking.status === 'pending_hold' ||
+                  {!isHoldExpired &&
+                  (createdBooking.status === 'pending_hold' ||
                     createdBooking.status === 'payment_failed') &&
                   createdBooking.holdExpiresAt ? (
                     <HoldCountdownTimer
                       holdExpiresAt={createdBooking.holdExpiresAt}
-                      onExpire={handleRefreshReceiptStatus}
+                      onExpire={handleCountdownExpired}
                     />
                   ) : null}
 
@@ -848,6 +1050,26 @@ export default function BookingPage() {
                         {createdBooking.expectedGuests} Guests
                       </p>
                     </div>
+                    {createdBooking.customer?.mobile ? (
+                      <div>
+                        <span className="font-label text-label-sm uppercase text-light-on-surface-variant">
+                          Contact Mobile
+                        </span>
+                        <p className="font-mono text-mono-md text-light-on-surface mt-0.5">
+                          {createdBooking.customer.mobile}
+                        </p>
+                      </div>
+                    ) : null}
+                    {createdBooking.customer?.email ? (
+                      <div>
+                        <span className="font-label text-label-sm uppercase text-light-on-surface-variant">
+                          Notification Email
+                        </span>
+                        <p className="font-mono text-mono-md text-light-on-surface mt-0.5 break-all">
+                          {createdBooking.customer.email}
+                        </p>
+                      </div>
+                    ) : null}
                     {createdBooking.status !== 'confirmed' &&
                     createdBooking.holdExpiresAtIst ? (
                       <div className="sm:col-span-2">
@@ -921,7 +1143,7 @@ export default function BookingPage() {
                         </p>
                       </div>
                     </div>
-                  ) : createdBooking.status === 'expired' ? (
+                  ) : isHoldExpired ? (
                     <div className="p-4 rounded-lg bg-status-booked/10 border border-status-booked/30 flex items-start gap-3">
                       <AlertCircle
                         className="w-5 h-5 text-status-booked shrink-0 mt-0.5"
@@ -988,7 +1210,7 @@ export default function BookingPage() {
                           variant="primary"
                           size="lg"
                           icon={CreditCard}
-                          disabled={paymentProcessing}
+                          disabled={paymentProcessing || isHoldExpired}
                           onClick={handleLaunchRazorpayCheckout}
                         >
                           {paymentProcessing
@@ -1321,15 +1543,68 @@ export default function BookingPage() {
                   description={`Select an available date or consecutive date range (up to ${maxDaysPerBooking} days online).`}
                 />
 
+                {/* Online Booking Window Policy Notice */}
+                <div
+                  role="note"
+                  aria-label="Online booking window restrictions"
+                  data-testid="booking-window-notice"
+                  className="p-4 rounded-xl bg-light-secondary-container/70 border border-champagne-gold flex items-start gap-3 font-body text-body-md text-light-on-surface"
+                >
+                  <Info
+                    className="w-5 h-5 text-royal-navy shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
+                  <div className="space-y-1">
+                    <p className="font-label text-label-lg text-royal-navy">
+                      Online Booking Window ({minBookingNoticeDays}-Day Advance Notice)
+                    </p>
+                    <p className="text-label-md text-light-on-surface-variant">
+                      Online date holds open from{' '}
+                      <strong className="text-light-on-surface">
+                        {formatDisplayDate(minOnlineBookingDate)}
+                      </strong>{' '}
+                      through{' '}
+                      <strong className="text-light-on-surface">
+                        {formatDisplayDate(maxOnlineBookingDate)}
+                      </strong>{' '}
+                      ({maxAdvanceMonths} months ahead, max {maxDaysPerBooking} days per
+                      booking). For celebrations within {minBookingNoticeDays} days,
+                      please schedule an owner consultation.
+                    </p>
+                  </div>
+                </div>
+
                 <AvailabilityCalendar
                   startDate={formValues.startDate}
                   endDate={formValues.endDate}
                   onSelectRange={handleCalendarRange}
+                  onRangeConflict={(conflict) =>
+                    setCalendarConflictMessage(conflict?.message || '')
+                  }
+                  minBookingDate={minOnlineBookingDate}
+                  maxBookingDate={maxOnlineBookingDate}
                   maxAdvanceMonths={maxAdvanceMonths}
                   refreshKey={calendarRefreshKey}
                 />
 
-                {availabilityCheck.checked && availabilityCheck.available ? (
+                {windowValidationError ? (
+                  <div
+                    role="alert"
+                    data-testid="booking-window-error"
+                    className="p-3.5 rounded-lg bg-status-booked/10 border border-status-booked/30 text-status-booked font-body text-body-md flex items-start gap-2.5"
+                  >
+                    <AlertCircle
+                      className="w-5 h-5 shrink-0 mt-0.5"
+                      aria-hidden="true"
+                    />
+                    <span>{windowValidationError}</span>
+                  </div>
+                ) : null}
+
+                {availabilityCheck.checked &&
+                availabilityCheck.available &&
+                !windowValidationError &&
+                !calendarConflictMessage ? (
                   <div
                     role="status"
                     className="p-3.5 rounded-lg bg-status-available/10 border border-status-available/30 text-status-available font-body text-body-md flex items-center gap-2.5"
@@ -1421,7 +1696,8 @@ export default function BookingPage() {
                     <input
                       id="booking-start-date"
                       type="date"
-                      min={todayIso}
+                      min={minOnlineBookingDate}
+                      max={maxOnlineBookingDate}
                       value={formValues.startDate}
                       aria-invalid={Boolean(fieldErrors.startDate)}
                       onChange={(e) => {
@@ -1446,7 +1722,8 @@ export default function BookingPage() {
                     <input
                       id="booking-end-date"
                       type="date"
-                      min={formValues.startDate || todayIso}
+                      min={formValues.startDate || minOnlineBookingDate}
+                      max={maxOnlineBookingDate}
                       value={formValues.endDate}
                       aria-invalid={Boolean(fieldErrors.endDate)}
                       onChange={(e) => updateField('endDate', e.target.value)}

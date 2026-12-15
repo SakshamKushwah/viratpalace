@@ -1,8 +1,21 @@
 import useDocumentMeta from '../../hooks/useDocumentMeta';
+import { useVenueData } from '../../context/VenueDataContext';
 import { CONFIG_PENDING, VENUE_IDENTITY } from '../../config/venueInfo';
+import { formatIsoTimestampToDisplayDate } from '../../utils/formatDate';
 import LegalDocumentLayout from '../../components/legal/LegalDocumentLayout';
 
+const DEFAULT_LAST_UPDATED = '01 Mar 2026';
+
 export default function PrivacyPolicyPage() {
+  const { venue } = useVenueData();
+  const customContent = venue?.legalPolicies?.privacyPolicy?.content || '';
+  const updatedRaw = venue?.legalPolicies?.privacyPolicy?.updatedAt;
+  const formattedUpdated =
+    updatedRaw && new Date(updatedRaw).getTime() <= Date.now()
+      ? formatIsoTimestampToDisplayDate(updatedRaw)
+      : '';
+  const lastUpdated = formattedUpdated || DEFAULT_LAST_UPDATED;
+
   useDocumentMeta({
     title: 'Privacy Policy',
     description:
@@ -55,14 +68,6 @@ export default function PrivacyPolicyPage() {
               access.
             </li>
           </ul>
-          <div className="p-4 rounded-lg bg-light-surface border border-light-outline-variant mt-1">
-            <strong className="text-light-on-surface">
-              Current Frontend Preview Status:
-            </strong>{' '}
-            During the current preview stage, public forms validate inputs
-            locally inside your browser and do not transmit or store personal
-            records in a database yet.
-          </div>
         </>
       ),
     },
@@ -262,9 +267,9 @@ export default function PrivacyPolicyPage() {
               </span>
             </div>
             <div>
-              <strong>Effective / Last Reviewed Date:</strong>{' '}
-              <span className="font-mono text-mono-md text-gold-text italic">
-                Pending Owner &amp; Legal Review
+              <strong>Last Updated:</strong>{' '}
+              <span className="font-mono text-mono-md text-royal-navy font-semibold">
+                {lastUpdated}
               </span>
             </div>
           </div>
@@ -278,6 +283,8 @@ export default function PrivacyPolicyPage() {
       breadcrumbLabel="Privacy Policy"
       eyebrow="Data Transparency"
       title="Privacy Policy"
+      lastUpdated={lastUpdated}
+      customContent={customContent}
       description={`How ${VENUE_IDENTITY.name} handles personal contact and celebration details shared through booking, meeting, and enquiry channels.`}
       reviewBadgeText="Requires Owner & Legal Review"
       reviewNoticeTitle="Draft Privacy Framework — Business & Legal Details Pending Owner Confirmation"

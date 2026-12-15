@@ -1,7 +1,11 @@
 import { Setting } from '../models/Setting.js';
 import { asyncHandler } from '../middleware/errorMiddleware.js';
 import { sendSuccess } from '../utils/apiResponse.js';
-import { formatIstDateTime } from '../utils/dateAndMoneyUtils.js';
+import {
+  formatIstDateTime,
+  getMaxAdvanceIstDate,
+  getMinBookingIstDate,
+} from '../utils/dateAndMoneyUtils.js';
 import { getPublicRazorpayKeyId } from '../config/razorpay.js';
 import { destroyCloudinaryAssetSafely } from '../services/cloudinaryService.js';
 import { recordAudit } from '../services/auditService.js';
@@ -16,6 +20,9 @@ async function getOrCreateMainSettings() {
 
 export const getPublicSettings = asyncHandler(async (_req, res) => {
   const settings = await getOrCreateMainSettings();
+  const minBookingNoticeDays = settings.bookingConfig?.minBookingNoticeDays ?? 10;
+  const maxBookingAdvanceMonths =
+    settings.bookingConfig?.maxBookingAdvanceMonths ?? 18;
 
   // Safe public projection — excludes any internal flags
   return sendSuccess(res, {
@@ -40,8 +47,11 @@ export const getPublicSettings = asyncHandler(async (_req, res) => {
           isAdvanceConfigured: settings.bookingConfig.isAdvanceConfigured,
           taxPercentage: settings.bookingConfig.taxPercentage,
           bookingHoldMinutes: settings.bookingConfig.bookingHoldMinutes,
-          maxBookingAdvanceMonths: settings.bookingConfig.maxBookingAdvanceMonths,
+          minBookingNoticeDays,
+          maxBookingAdvanceMonths,
           maxDaysPerBooking: settings.bookingConfig.maxDaysPerBooking,
+          minOnlineBookingDate: getMinBookingIstDate(minBookingNoticeDays),
+          maxOnlineBookingDate: getMaxAdvanceIstDate(maxBookingAdvanceMonths),
           isOnlinePaymentEnabled: Boolean(getPublicRazorpayKeyId()),
         },
         legalPolicies: settings.legalPolicies,
@@ -53,6 +63,9 @@ export const getPublicSettings = asyncHandler(async (_req, res) => {
 
 export const getAdminSettings = asyncHandler(async (_req, res) => {
   const settings = await getOrCreateMainSettings();
+  if (settings.bookingConfig && settings.bookingConfig.minBookingNoticeDays === undefined) {
+    settings.bookingConfig.minBookingNoticeDays = 10;
+  }
   return sendSuccess(res, {
     message: 'Complete venue settings retrieved.',
     data: { settings },
@@ -79,7 +92,28 @@ export const updateAdminSettings = asyncHandler(async (req, res) => {
 
   for (const group of nestedGroups) {
     if (payload[group]) {
-      Object.assign(settings[group], payload[group]);
+      const groupPatch = { ...payload[group] };
+      if (group === 'contact' && Array.isArray(groupPatch.meetingTimeSlots)) {
+        groupPatch.meetingTimeSlots = [
+          ...new Set(
+            groupPatch.meetingTimeSlots
+              .map((slot) => String(slot || '').trim())
+              .filter(Boolean)
+          ),
+        ];
+      }
+      if (!settings[group]) {
+        settings[group] = {};
+      }
+      for (const [key, val] of Object.entries(groupPatch)) {
+        if (val !== undefined) {
+          settings[group][key] = val;
+        }
+      }
+      if (group === 'contact' && Array.isArray(groupPatch.meetingTimeSlots)) {
+        settings.markModified('contact.meetingTimeSlots');
+      }
+      settings.markModified(group);
     }
   }
 
@@ -90,12 +124,19 @@ export const updateAdminSettings = asyncHandler(async (req, res) => {
       'cancellationPolicy',
     ]) {
       if (payload.legalPolicies[polKey]) {
+        const nextContent = payload.legalPolicies[polKey].content ?? null;
+        const prevContent = settings.legalPolicies?.[polKey]?.content ?? null;
+        const prevUpdatedAt = settings.legalPolicies?.[polKey]?.updatedAt || null;
         settings.legalPolicies[polKey] = {
-          content: payload.legalPolicies[polKey].content,
-          updatedAt: new Date(),
+          content: nextContent,
+          updatedAt:
+            nextContent !== prevContent
+              ? new Date()
+              : prevUpdatedAt,
         };
       }
     }
+    settings.markModified('legalPolicies');
   }
 
   await settings.save();

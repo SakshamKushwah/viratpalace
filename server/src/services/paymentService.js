@@ -22,6 +22,7 @@ import {
 } from './bookingService.js';
 import { recordAudit } from './auditService.js';
 import {
+  scheduleNotificationTask,
   sendBookingConfirmedNotifications,
   sendPaymentFailedNotifications,
 } from './emailService.js';
@@ -242,7 +243,9 @@ async function finalizeCapturedPaymentOnBooking({
   });
   const serializedPayment = serializePaymentWithIst(updatedPayment);
 
-  await sendBookingConfirmedNotifications(serializedBooking, serializedPayment);
+  await scheduleNotificationTask(() =>
+    sendBookingConfirmedNotifications(serializedBooking, serializedPayment)
+  );
 
   return {
     booking: serializedBooking,
@@ -451,6 +454,8 @@ export async function verifyRazorpayPayment({
   razorpay_signature,
   req,
 }) {
+  await expireStaleBookingHolds();
+
   const razorpay = getRazorpayClient();
   const keySecret = getEffectiveKeySecret(razorpay);
 
@@ -525,7 +530,7 @@ export async function verifyRazorpayPayment({
     );
   }
 
-  // Constant-time HMAC-SHA256 verification
+  // Constant-time HMAC-SHA256 verification BEFORE hold-expiry checks so invalid signatures never trigger refund tracking
   const isSignatureValid = verifyRazorpayPaymentSignature({
     orderId: razorpay_order_id,
     paymentId: razorpay_payment_id,
@@ -554,8 +559,21 @@ export async function verifyRazorpayPayment({
     );
   }
 
-  // Cross-verify gateway payment amount & order binding when gateway fetch is available
+  // Idempotent conflict return if this expired late payment was already flagged for refund
+  if (
+    payment.status === 'refund_required' &&
+    payment.gatewayPaymentId === razorpay_payment_id
+  ) {
+    throw new AppError(
+      'Your temporary booking hold expired before payment completed, so the dates could not be confirmed. Your captured payment has already been flagged for an owner refund.',
+      409,
+      'HOLD_EXPIRED_REFUND_REQUIRED'
+    );
+  }
+
+  // Cross-verify gateway payment amount, order binding & authoritative capture status
   let gatewayMethod = null;
+  let remoteStatus = 'captured';
   if (typeof razorpay.payments?.fetch === 'function') {
     let remotePayment;
     try {
@@ -595,14 +613,120 @@ export async function verifyRazorpayPayment({
       );
     }
 
-    if (['failed', 'refunded'].includes(remotePayment.status)) {
+    remoteStatus = String(remotePayment.status || '').toLowerCase();
+    gatewayMethod = remotePayment.method || null;
+  }
+
+  // Prevent confirming an expired hold; flag late gateway captures safely for owner refund
+  const holdCheckNow = new Date();
+  const isHoldExpired =
+    booking.status === 'expired' ||
+    booking.status === 'expired_conflict' ||
+    (['pending_hold', 'payment_failed'].includes(booking.status) &&
+      booking.holdExpiresAt &&
+      new Date(booking.holdExpiresAt) <= holdCheckNow);
+
+  if (isHoldExpired) {
+    await Availability.deleteMany({
+      bookingId: booking._id,
+      status: 'temporary_hold',
+    });
+
+    if (remoteStatus === 'captured') {
+      const flaggedPayment = await Payment.findOneAndUpdate(
+        {
+          _id: payment._id,
+          status: { $nin: ['captured', 'refund_required', 'refunded'] },
+        },
+        {
+          $set: {
+            gatewayPaymentId: razorpay_payment_id,
+            gatewaySignature: razorpay_signature,
+            ...(gatewayMethod ? { gatewayMethod } : {}),
+            paidAt: holdCheckNow,
+            status: 'refund_required',
+            notes:
+              'Payment captured at Razorpay after temporary hold expired. Refund required by owner.',
+          },
+        },
+        { new: true }
+      );
+
+      await Booking.updateOne(
+        {
+          _id: booking._id,
+          status: { $ne: 'confirmed' },
+        },
+        {
+          $set: {
+            status: 'expired_conflict',
+            paymentStatus: 'refund_pending',
+            holdExpiresAt: null,
+          },
+        }
+      );
+
+      if (flaggedPayment) {
+        await recordAudit({
+          req,
+          actorType: 'public_request',
+          action: 'PAYMENT_CAPTURED_AFTER_HOLD_EXPIRY',
+          entityType: 'booking',
+          entityId: booking._id,
+          summary: `Captured Razorpay payment ${razorpay_payment_id} verified after hold expiry on ${booking.bookingCode}; flagged for owner refund without confirming booking.`,
+          metadata: {
+            bookingCode: booking.bookingCode,
+            gatewayOrderId: razorpay_order_id,
+            gatewayPaymentId: razorpay_payment_id,
+            amountPaise: payment.amountPaise,
+            source: 'client_verify',
+          },
+        });
+      }
+
       throw new AppError(
-        `Gateway reports payment status "${remotePayment.status}" and cannot confirm booking.`,
-        400,
-        'PAYMENT_NOT_CAPTURED'
+        'Your temporary booking hold expired before payment completed, so the dates could not be confirmed. Your captured payment has been flagged for an owner refund.',
+        409,
+        'HOLD_EXPIRED_REFUND_REQUIRED'
       );
     }
-    gatewayMethod = remotePayment.method || null;
+
+    if (booking.status !== 'expired' && booking.status !== 'expired_conflict') {
+      await Booking.updateOne(
+        {
+          _id: booking._id,
+          status: { $in: ['pending_hold', 'payment_failed'] },
+        },
+        { $set: { status: 'expired' } }
+      );
+    }
+
+    await Payment.updateOne(
+      {
+        _id: payment._id,
+        status: { $nin: ['captured', 'refund_required', 'refunded'] },
+      },
+      {
+        $set: {
+          status: remoteStatus === 'failed' ? 'failed' : 'expired',
+          failureReason: `Booking hold expired (gateway status: ${remoteStatus || 'unknown'})`,
+        },
+      }
+    );
+
+    throw new AppError(
+      'This temporary booking hold has expired and cannot be confirmed online. Please start a new reservation.',
+      409,
+      'BOOKING_HOLD_EXPIRED'
+    );
+  }
+
+  if (['failed', 'refunded', 'created'].includes(remoteStatus)) {
+    throw new AppError(
+      `Gateway reports payment status "${remoteStatus}" and cannot confirm booking.`,
+      400,
+      'PAYMENT_NOT_CAPTURED'
+    );
   }
 
   const outcome = await finalizeCapturedPaymentOnBooking({
@@ -635,6 +759,8 @@ export async function recordRazorpayPaymentFailure({
   reason = '',
   req,
 }) {
+  await expireStaleBookingHolds();
+
   const normalizedCode = String(bookingCode || '')
     .trim()
     .toUpperCase();
@@ -734,7 +860,9 @@ export async function recordRazorpayPaymentFailure({
   const serializedPayment = serializePaymentWithIst(payment);
 
   if (action === 'failed') {
-    await sendPaymentFailedNotifications(serializedBooking, serializedPayment);
+    await scheduleNotificationTask(() =>
+      sendPaymentFailedNotifications(serializedBooking, serializedPayment)
+    );
   }
 
   return {
@@ -948,9 +1076,11 @@ export async function handleRazorpayWebhook({
         },
       });
 
-      await sendPaymentFailedNotifications(
-        serializeBookingWithIst(booking),
-        serializePaymentWithIst(payment)
+      await scheduleNotificationTask(() =>
+        sendPaymentFailedNotifications(
+          serializeBookingWithIst(booking),
+          serializePaymentWithIst(payment)
+        )
       );
     } else {
       await Payment.updateOne(
@@ -1011,6 +1141,7 @@ export async function handleRazorpayWebhook({
 }
 
 export async function listAdminPayments({ bookingId, status, page, limit }) {
+  await expireStaleBookingHolds();
   const filter = {};
   if (bookingId) filter.bookingId = bookingId;
   if (status) filter.status = status;

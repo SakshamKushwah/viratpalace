@@ -1,8 +1,21 @@
 import useDocumentMeta from '../../hooks/useDocumentMeta';
+import { useVenueData } from '../../context/VenueDataContext';
 import { CONFIG_PENDING, VENUE_IDENTITY } from '../../config/venueInfo';
+import { formatIsoTimestampToDisplayDate } from '../../utils/formatDate';
 import LegalDocumentLayout from '../../components/legal/LegalDocumentLayout';
 
+const DEFAULT_LAST_UPDATED = '01 Mar 2026';
+
 export default function TermsPage() {
+  const { venue } = useVenueData();
+  const customContent = venue?.legalPolicies?.termsAndConditions?.content || '';
+  const updatedRaw = venue?.legalPolicies?.termsAndConditions?.updatedAt;
+  const formattedUpdated =
+    updatedRaw && new Date(updatedRaw).getTime() <= Date.now()
+      ? formatIsoTimestampToDisplayDate(updatedRaw)
+      : '';
+  const lastUpdated = formattedUpdated || DEFAULT_LAST_UPDATED;
+
   useDocumentMeta({
     title: 'Terms & Conditions',
     description:
@@ -280,6 +293,8 @@ export default function TermsPage() {
       breadcrumbLabel="Terms & Conditions"
       eyebrow="Venue Usage Framework"
       title="Terms & Conditions"
+      lastUpdated={lastUpdated}
+      customContent={customContent}
       description={`Proposed celebration booking, payment, and venue usage guidelines for ${VENUE_IDENTITY.name} in ${VENUE_IDENTITY.location.locality}, ${VENUE_IDENTITY.location.city}.`}
       reviewBadgeText="Proposed Draft • Pending Owner Approval"
       reviewNoticeTitle="Proposed Terms vs. Confirmed Business Policies"
